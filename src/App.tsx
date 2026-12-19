@@ -5,7 +5,6 @@ import {
   ExternalLink,
   FileSearch,
   Filter,
-  ImageUp,
   Loader2,
   PanelLeftClose,
   PanelLeftOpen,
@@ -28,13 +27,11 @@ import {
   type CoursesQueryResponse,
   type FilterState,
   type GradingCategory,
-  type ImportedCourseItem,
   type MetaResponse,
   type OnlineMode,
   type StudentGrade,
 } from './shared/types';
 import {
-  computeAvailableSlotsFromOccupied,
   filterCourses,
   findTimeConflicts,
   sortSlotKeys,
@@ -43,14 +40,11 @@ import { TimeGridSelector } from './components/TimeGridSelector';
 import { IncludeExcludeFilter, type FacetOption } from './components/IncludeExcludeFilter';
 import { CourseTable } from './components/CourseTable';
 import { CourseDetailDrawer } from './components/CourseDetailDrawer';
-import { mergeImportedCourses } from './shared/importedCourses';
 import { TimetableView } from './components/TimetableView';
-import {
-  TimetableImportModal,
-  type ApplyImportedSchedulePayload,
-} from './components/TimetableImportModal';
 import { IdentityPopover } from './components/IdentityPopover';
 
+// Keep legacy occupied labels for existing users without exposing the removed import feature.
+type LegacyOccupiedCourse = { name: string; slots: string[] };
 type ActiveTab = 'search' | 'timetable';
 type SortKey = 'default' | 'exam_asc' | 'credit_desc' | 'credit_asc' | 'verified_first';
 
@@ -102,11 +96,9 @@ export default function App() {
       studentGrade: profile.grade || '',
     };
   });
-  const [occupiedCourses, setOccupiedCourses] = useState<ImportedCourseItem[]>(() =>
-    loadFromStorage<ImportedCourseItem[]>(STORAGE_OCCUPIED_COURSES_KEY, [])
+  const [occupiedCourses, setOccupiedCourses] = useState<LegacyOccupiedCourse[]>(() =>
+    loadFromStorage<LegacyOccupiedCourse[]>(STORAGE_OCCUPIED_COURSES_KEY, [])
   );
-  const [importModalOpen, setImportModalOpen] = useState<boolean>(false);
-  const [importNotice, setImportNotice] = useState<string | null>(null);
   const [sortBy, setSortBy] = useState<SortKey>('verified_first');
   const [visibleLimit, setVisibleLimit] = useState<number>(PAGE_SIZE);
 
@@ -623,56 +615,6 @@ export default function App() {
     });
   };
 
-  const handleApplyImportedSchedule = useCallback((payload: ApplyImportedSchedulePayload) => {
-    setFilters((prev) => {
-      const nextOccupied =
-        payload.mode === 'merge'
-          ? sortSlotKeys([...prev.occupiedSlots, ...payload.occupiedSlots])
-          : sortSlotKeys(payload.occupiedSlots);
-
-      let nextSelected = prev.selectedSlots;
-      let nextMode = prev.scheduleMode;
-      if (payload.fillAvailableSlots) {
-        nextSelected = computeAvailableSlotsFromOccupied(nextOccupied, {
-          includeWeekend: payload.includeWeekend,
-          includeEarly: payload.includeEarly,
-          includeEvening: payload.includeEvening,
-        });
-        nextMode = 'subset';
-      } else if (prev.selectedSlots.length > 0) {
-        const occSet = new Set(nextOccupied);
-        nextSelected = prev.selectedSlots.filter((s) => !occSet.has(s));
-      }
-
-      return {
-        ...prev,
-        occupiedSlots: nextOccupied,
-        excludeOccupiedSlots: true,
-        selectedSlots: nextSelected,
-        scheduleMode: nextMode,
-      };
-    });
-
-    setOccupiedCourses((prev) => {
-      if (payload.mode === 'merge') {
-        const existingIds = new Set(prev.map((c) => `${c.name}_${c.slots.join(',')}`));
-        const additions = payload.courses.filter(
-          (c) => !existingIds.has(`${c.name}_${c.slots.join(',')}`)
-        );
-        return [...prev, ...additions];
-      }
-      return payload.courses;
-    });
-
-    setSavedCourses(prev => mergeImportedCourses(prev, [...rawCourses, ...(payload.catalog || [])], payload.courses, selectedSemester, payload.occupiedSlots));
-    setShowTimeGrid(true);
-    setImportNotice(
-      payload.fillAvailableSlots
-        ? `已將課程加入預排課表，標記 ${payload.occupiedSlots.length} 個已排節次，並填入可上課時段`
-        : `已將課程加入預排課表，標記 ${payload.occupiedSlots.length} 個已排節次，並排除衝堂`
-    );
-  }, [rawCourses, selectedSemester]);
-
   const handleResetFilters = () => {
     setFilters((prev) => ({
       ...INITIAL_FILTERS,
@@ -682,7 +624,6 @@ export default function App() {
       excludeRestrictedCourses: prev.excludeRestrictedCourses,
     }));
     setOccupiedCourses([]);
-    setImportNotice(null);
     setRemoteCostype('');
     setRemoteKeyword('');
   };
@@ -1271,14 +1212,6 @@ export default function App() {
                     <div className="flex items-center gap-2">
                       <button
                         type="button"
-                        onClick={() => setImportModalOpen(true)}
-                        className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-md border border-[#C2410C]/70 bg-white text-[#C2410C] text-xs font-medium hover:bg-[#FFF7ED] whitespace-nowrap shrink-0"
-                      >
-                        <ImageUp className="w-3.5 h-3.5" />
-                        <span>匯入課表</span>
-                      </button>
-                      <button
-                        type="button"
                         onClick={() => {
                           setRemoteCostype('');
                           setRemoteKeyword('');
@@ -1296,20 +1229,6 @@ export default function App() {
                       </button>
                     </div>
                   </div>
-
-                  {importNotice && (
-                    <div className="px-3.5 py-2 bg-[#F0FDFA] border-b border-[#99F6E4] flex items-center justify-between gap-2 text-xs text-[#0F766E]">
-                      <span>{importNotice}</span>
-                      <button
-                        type="button"
-                        onClick={() => setImportNotice(null)}
-                        aria-label="關閉提示"
-                        className="p-0.5 hover:text-[#115E59]"
-                      >
-                        <X className="w-3.5 h-3.5" />
-                      </button>
-                    </div>
-                  )}
 
                   {/* Smooth upward collapse container */}
                   <div
@@ -1332,14 +1251,12 @@ export default function App() {
                             setFilters((prev) => ({ ...prev, occupiedSlots: sorted }));
                             if (sorted.length === 0) {
                               setOccupiedCourses([]);
-                              setImportNotice(null);
                             }
                           }}
                           excludeOccupiedSlots={filters.excludeOccupiedSlots}
                           onExcludeOccupiedChange={(val) =>
                             setFilters((prev) => ({ ...prev, excludeOccupiedSlots: val }))
                           }
-                          onOpenImport={() => setImportModalOpen(true)}
                           scheduleMode={filters.scheduleMode}
                           onScheduleModeChange={(mode) =>
                             setFilters((prev) => ({ ...prev, scheduleMode: mode }))
@@ -1653,17 +1570,6 @@ export default function App() {
         onDetailLoaded={handleDetailLoaded}
       />
 
-      {/* Import Existing Timetable Modal */}
-      <TimetableImportModal
-        open={importModalOpen}
-        onClose={() => setImportModalOpen(false)}
-        existingOccupiedSlots={filters.occupiedSlots}
-        savedCourses={savedCourses}
-        catalog={rawCourses}
-        semester={selectedSemester}
-        timeCodes={meta?.timeCodes || []}
-        onApply={handleApplyImportedSchedule}
-      />
     </div>
   );
 }

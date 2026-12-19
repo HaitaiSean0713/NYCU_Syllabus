@@ -198,26 +198,6 @@ export interface CourseRestrictionInfo {
   summaryTags: string[];
 }
 
-export interface ImportedCourseItem {
-  id: string;
-  cosId?: string;
-  name: string;
-  rawTime?: string;
-  slots: string[];
-  note?: string;
-  candidateIds?: string[];
-  source: 'image' | 'text' | 'saved' | 'manual';
-}
-
-export interface ImportedTimetableResult {
-  viewType: 'grid' | 'list' | 'mixed' | 'unknown';
-  courses: ImportedCourseItem[];
-  unscheduledCourses: Array<{ name: string; reason: string }>;
-  allOccupiedSlots: string[];
-  warnings: string[];
-  summary: string;
-}
-
 export interface CourseAttributeOption {
   type: string;
   name: string;

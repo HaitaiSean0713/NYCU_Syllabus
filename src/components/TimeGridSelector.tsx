@@ -1,5 +1,4 @@
 import { useState, useCallback, useEffect } from 'react';
-import { ImageUp } from 'lucide-react';
 import {
   DAY_OPTIONS,
   DEFAULT_PERIOD_TIMES,
@@ -18,7 +17,6 @@ interface TimeGridSelectorProps {
   onOccupiedChange?: (slots: string[]) => void;
   excludeOccupiedSlots?: boolean;
   onExcludeOccupiedChange?: (val: boolean) => void;
-  onOpenImport?: () => void;
   scheduleMode: ScheduleMatchMode;
   onScheduleModeChange: (mode: ScheduleMatchMode) => void;
   includeUnscheduled: boolean;
@@ -38,7 +36,6 @@ export function TimeGridSelector({
   onOccupiedChange,
   excludeOccupiedSlots = true,
   onExcludeOccupiedChange,
-  onOpenImport,
   scheduleMode,
   onScheduleModeChange,
   includeUnscheduled,
@@ -295,16 +292,6 @@ export function TimeGridSelector({
             >
               自動填入剩餘空堂
             </button>
-            {onOpenImport && (
-              <button
-                type="button"
-                onClick={onOpenImport}
-                className="inline-flex items-center gap-1 px-2.5 py-1 rounded border border-[#FDBA74] bg-white text-[#9A3412] hover:bg-[#FFEDD5] transition-colors whitespace-nowrap"
-              >
-                <ImageUp className="w-3 h-3" />
-                <span>重新匯入</span>
-              </button>
-            )}
             {onOccupiedChange && (
               <button
                 type="button"

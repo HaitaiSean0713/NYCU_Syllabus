@@ -10,12 +10,10 @@ import {
   invertSelection,
   isEligibleForStudent,
   matchesSchedule,
-  normalizeImportedTimetable,
   normalizeSlotKey,
   parseCosTime,
   parseCourseRestrictions,
   parseGradingScore,
-  parsePastedTimetableText,
   sortSlotKeys,
 } from './parser';
 import { INITIAL_FILTERS, type CourseRecord } from './types';
@@ -364,45 +362,6 @@ test('computeAvailableSlotsFromOccupied excludes occupied slots cleanly', () => 
   assert.equal(free.includes('M4'), false);
   assert.equal(free.includes('Wn'), false);
   assert.equal(free.includes('M2'), true);
-});
-
-test('normalizeImportedTimetable validates vision JSON and prefers deterministic rawTime parsing', () => {
-  const res = normalizeImportedTimetable({
-    viewType: 'list',
-    courses: [
-      {
-        cosId: '514001',
-        name: '基本設計進階A',
-        rawTime: 'T567-ED202[GF]',
-        slots: ['T5'], // LLM missed 6 and 7, deterministic rawTime fixes it!
-      },
-      {
-        name: '專題討論',
-        slots: ['週四n', 'Ra', 'BAD'],
-      },
-    ],
-    unscheduledCourses: [{ name: '論文研討', reason: '無固定時間' }],
-    warnings: [],
-  });
-  assert.deepEqual(res.courses[0].slots, ['T5', 'T6', 'T7']);
-  assert.deepEqual(res.courses[1].slots, ['Rn', 'Ra']);
-  assert.deepEqual(res.allOccupiedSlots, ['T5', 'T6', 'T7', 'Rn', 'Ra']);
-  assert.equal(res.unscheduledCourses.length, 1);
-});
-
-test('parsePastedTimetableText extracts NYCU cos_time tokens and course IDs', () => {
-  const text = `
-514001 微積分甲 M34-ED202[GF]
-計算機概論 T56 W2
-R78n-EC114[GF]
-  `;
-  const parsed = parsePastedTimetableText(text);
-  assert.equal(parsed.courses.length, 3);
-  assert.equal(parsed.courses[0].cosId, '514001');
-  assert.deepEqual(parsed.courses[0].slots, ['M3', 'M4']);
-  assert.deepEqual(parsed.courses[1].slots, ['T5', 'T6', 'W2']);
-  assert.deepEqual(parsed.courses[2].slots, ['Rn', 'R7', 'R8']);
-  assert.deepEqual(parsed.allOccupiedSlots, ['M3', 'M4', 'T5', 'T6', 'W2', 'Rn', 'R7', 'R8']);
 });
 
 test('filterCourses excludes any course colliding with occupiedSlots when enabled', () => {

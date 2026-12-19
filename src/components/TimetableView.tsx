@@ -222,7 +222,7 @@ export function TimetableView({
                               {c.cosName}
                             </div>
                             <div className="text-[10px] opacity-80 mt-0.5 truncate font-mono">
-                              {c.importedUnverified ? '匯入課程' : c.rooms[0] || ONLINE_MODE_LABELS[c.onlineMode]}
+                              {c.importedUnverified ? '既有自訂課程' : c.rooms[0] || ONLINE_MODE_LABELS[c.onlineMode]}
                             </div>
                           </button>
                         ))}
@@ -265,7 +265,7 @@ export function TimetableView({
                     )}
                   </div>
                   <div className="mt-0.5 text-xs text-[#64748B] tabular-nums">
-                    {c.importedUnverified ? '匯入課程（學分、教師未確認）' : `${c.cosId} · ${c.depCname} · ${c.teacherRaw || '未公布'} · ${c.credit} 學分`} ·{' '}
+                    {c.importedUnverified ? '既有自訂課程（學分、教師未確認）' : `${c.cosId} · ${c.depCname} · ${c.teacherRaw || '未公布'} · ${c.credit} 學分`} ·{' '}
                     <span className="font-mono">{c.cosTimeRaw || '無固定節次'}</span>
                   </div>
                 </div>
