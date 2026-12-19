@@ -190,7 +190,7 @@ export function TimetableImportModal({
     setErrorMsg(null);
     let worker: Awaited<ReturnType<typeof import('tesseract.js')['createWorker']>> | undefined;
     try {
-      const catalogPromise = getCatalog();
+      let catalogPromise: Promise<CourseRecord[]> | undefined;
       const {createWorker, PSM} = await import('tesseract.js');
       worker = await createWorker(['chi_tra','eng'], 1, {
         logger: ({status,progress}) => {
@@ -205,6 +205,25 @@ export function TimetableImportModal({
       const groups=groupOccupiedCells(raster,boxes);
       const readings:GridReading[]=[];
       if(boxes.length>=15&&groups.length>0&&groups.length<=45){
+        // The public API truncates broad time queries. Look up each occupied block separately,
+        // then merge any existing cached records. Only public period codes are sent, never image/text.
+        setProgress('正在查詢截圖中已排的時段…');
+        const base = [...catalog,...savedCourses].filter(c=>c.acy+c.sem===semester&&!c.importedUnverified);
+        const keys=[...new Set(groups.map(g=>g.slots.join(',')))];
+        const fetchBlock=async (timeSlots:string)=>{
+          try {
+            const params=new URLSearchParams({acy:semester.slice(0,-1),sem:semester.slice(-1),timeSlots});
+            const res=await fetch('/api/courses?'+params,{signal:AbortSignal.timeout(60000)});
+            if(!res.ok)return [];
+            const data=await res.json() as CoursesQueryResponse;
+            return data.courses||[];
+          }catch{return [];}
+        };
+        catalogPromise=(async()=>{
+          const result=[...base];
+          for(let i=0;i<keys.length;i+=3)result.push(...(await Promise.all(keys.slice(i,i+3).map(fetchBlock))).flat());
+          return [...new Map(result.map(c=>[c.cosId,c])).values()];
+        })();
         const catalogForGrid = await catalogPromise;
         for(let i=0;i<groups.length;i++){
           setProgress('逐格辨識課程 '+(i+1)+' / '+groups.length);
@@ -217,10 +236,10 @@ export function TimetableImportModal({
         }
       }
       setProgress('正在比對官方課程…');
-      const available = await catalogPromise;
+      const available = await (catalogPromise||getCatalog());
       setImportCatalog(available);
       const result = readings.length ? parseGridReadings(readings,available) : parseTimetableOcr(data.text, data.tsv || '', available);
-      if (!catalogRef.current?.courses.length) result.warnings.push('本學期官方完整課程目錄暫未載入，仍可核對節次並手動補課。');
+      if (!available.length) result.warnings.push('本學期官方課程目錄暫未載入，仍可核對節次並手動補課。');
       setPasteText(readings.length?readings.map(r=>r.slots.join(',')+' '+r.text).join('\n'):data.text);
       setParsedResult(result);
       setEditedSlots(result.allOccupiedSlots);
@@ -425,7 +444,7 @@ export function TimetableImportModal({
                 <span>cos.nycu.edu.tw 確認課表</span>
                 <ExternalLink className="w-3 h-3" />
               </a>{' '}
-              截圖或複製選課清單文字。<strong>完全免費、免 API Key</strong>；圖片在你的裝置內辨識，不會上傳至伺服器。
+              截圖或複製選課清單文字。<strong>完全免費、免 API Key</strong>；圖片在你的裝置內辨識，不會上傳至伺服器；僅以節次查詢公開課程。
             </div>
           </div>
 
