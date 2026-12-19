@@ -173,6 +173,87 @@ test('parseGradingScore parses Chinese and English NYCU syllabus grading texts',
   assert.equal(g7.noExamDetected, true);
 });
 
+test('parseGradingScore deduplicates parent headers like user screenshot (展演 100% -> 30% + 70%)', () => {
+  const screenshotText = `學期作業、考試、評量：
+本課程不考試、不做進度報告，以期中、期末兩個實作專題評量，分數以小組成果計。
+
+展演 100%：
+期中專題 30%（第 5–6 週）：基礎迷宮挑戰。車輛自主通過教師設計之基礎迷宮得 70 分，其餘 30 分綜合嘗試次數與完成時間排名給分；未通過者由教師斟酌給分。
+
+期末專題 70%（第 8 週）：迷宮攻防賽。（1）基礎分 70 分：自己的車輛須先通過自己的迷宮，才得進行攻他組迷宮。（2）排名分 30 分。`;
+
+  const parsed = parseGradingScore(screenshotText);
+  assert.equal(parsed.totalPercent, 100);
+  assert.equal(parsed.examTotal, 0);
+  assert.equal(parsed.noExamDetected, true);
+  assert.equal(parsed.items.length, 2);
+  assert.equal(parsed.categoryTotals.report, 100);
+});
+
+test('parseGradingScore handles nested subtotal, summary total, bilingual repeat, prose sub-item, and bonus lines', () => {
+  // Nested subtotal: 期末專題 40% = 期末專題 30% + 互評 10%
+  const nested = parseGradingScore(
+    '1.各單元的課前/課中/課後課堂學習單 25%\n2. 課堂參與 30%\n3. 期末專題 40%\n期末專題 30%，組間互評、組內互評、自評 10%\n4. 學習回顧與省思 5%'
+  );
+  assert.equal(nested.totalPercent, 100);
+
+  // Summary total line: 共100% / 合計 100%
+  const withTotal = parseGradingScore(
+    '單元講義作業30%、期中實作測驗一項20%；\n期末作品成績一項作品30%、課堂實作與討論20%，共100%'
+  );
+  assert.equal(withTotal.totalPercent, 100);
+
+  // Bilingual duplicate (with HTML entity &amp;)
+  const bilingual = parseGradingScore(
+    'Midterm take-home exam (50%) &amp; Final oral presentation (50%)\n\n期中在家作業考試 (50%) &amp; 期末口說報告 (50%)'
+  );
+  assert.equal(bilingual.totalPercent, 100);
+  assert.equal(bilingual.items.length, 2);
+
+  // Paired bilingual duplicate (alternating ZH/EN)
+  const pairedBilingual = parseGradingScore(
+    '(1) 出席和參與: 30%\nAttendance and participation: 30%\n(2) 老師學生個別討論: 70%\nTeacher-student one-on-one discussion: 70%'
+  );
+  assert.equal(pairedBilingual.totalPercent, 100);
+  assert.equal(pairedBilingual.items.length, 2);
+
+  // Bonus adjustment line
+  const withBonus = parseGradingScore('期中考50%\n期末考50%\n出席與問答 加減10%');
+  assert.equal(withBonus.totalPercent, 100);
+  assert.equal(withBonus.examTotal, 100);
+
+  // Prose sub-mention ("每次佔10%")
+  const withProseSub = parseGradingScore(
+    '課程評量如下：\n(1)出席（15%）：點名。\n(2)課堂參與（30%）：閱讀。\n(3)演講心得（20%）：安排兩次演講，每次佔10%。\n(4)期末考試（35%）：開書考。'
+  );
+  assert.equal(withProseSub.totalPercent, 100);
+
+  // Summary line + repeated same-language details
+  const sameLangRepeat = parseGradingScore(
+    '上課參與及課堂討論(20%)，學期報告(25%)，期中考試(30%)，分組報告(25%)\n\n課堂參與及課堂討論 (20%)：說明\n學期報告 (25%)：說明\n期中考試 (30%)：說明\n分組報告 (25%)：說明'
+  );
+  assert.equal(sameLangRepeat.totalPercent, 100);
+  assert.equal(sameLangRepeat.items.length, 4);
+
+  // Coupled multi-part course (Part One 100% + Part Two 100% stays 200%)
+  const multiPart = parseGradingScore(
+    'Part One: Deep Learning (3 credits)\n(i) 4 Labs: 80%\n(ii) Final exam: 20%\n\nPart Two: Deep Learning Labs (3 credits)\n(i) 4 Labs: 50%\n(ii) Paper presentation: 25%\n(iii) Final project: 25%'
+  );
+  assert.equal(multiPart.totalPercent, 200);
+
+  // Post-colon description with 、 and bonus line (561016)
+  const postColon = parseGradingScore(
+    '1. 作業 30%：課前或課後作業30%(每場3分)\n2. 課堂參與 20%：出席20%(每場2分)\n3. 課中活動 50%：課中提問30%(每場1-3分）、期中討論7%、期末討論+回顧與省思13%\n4. 加分 3%：志工、期末加分題'
+  );
+  assert.equal(postColon.totalPercent, 100);
+
+  // Parenthetical sub-rubric breakdown (514001)
+  const subRubric = parseGradingScore(
+    '•\t感官與技術小作業 (共 3 次)：30% （每次各 10%，著重於概念轉譯）\n•\t期中個人專案：30% （包含概念創新性 10%、技術實現度 10%、互動行為邏輯清晰度 10%）\n•\t期末整合專案：40% （包含跨域整合 10%、體驗設計深度 15%、外觀機構與結構精緻度 15%）'
+  );
+  assert.equal(subRubric.totalPercent, 100);
+});
+
 test('matchesSchedule checks exact subset vs overlap', () => {
   assert.equal(matchesSchedule({ slotKeys: ['M3', 'M4'] }, ['M3', 'M4', 'W1'], 'subset', false), true);
   assert.equal(matchesSchedule({ slotKeys: ['M3', 'M4'] }, ['M3'], 'subset', false), false);

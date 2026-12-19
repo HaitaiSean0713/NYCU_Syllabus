@@ -291,18 +291,57 @@ function emptyCategoryTotals(): Record<GradingCategory, number> {
   };
 }
 
+interface RawGradingCandidate extends GradingItem {
+  hasTrailingColon: boolean;
+  isCjk: boolean;
+  isBonus: boolean;
+}
+
+const TOTAL_LABEL_RE =
+  /^(?:總計|合計|總分|總成績|總評|總共|共計?|滿分|評分總計|total|grand total|sum|overall)$/i;
+
+const PROSE_SUB_LABEL_RE =
+  /^(?:每次佔?|各佔?|每週佔?|每篇佔?|每份佔?|每個佔?|每題佔?|每次|其中|內含|包含|for each|each|per|of which)$/i;
+
+const BONUS_LABEL_RE = /加分|加減|額外加分|外加|\bbonus\b|extra credit/i;
+
+function decodeHtmlEntities(input: string): string {
+  return input
+    .replace(/&amp;/gi, '&')
+    .replace(/&nbsp;/gi, ' ')
+    .replace(/&lt;/gi, '<')
+    .replace(/&gt;/gi, '>')
+    .replace(/&quot;/gi, '"')
+    .replace(/&#39;/g, "'");
+}
+
+function samePercentMultiset(a: number[], b: number[]): boolean {
+  if (a.length !== b.length || a.length === 0) return false;
+  const sa = [...a].sort((x, y) => x - y);
+  const sb = [...b].sort((x, y) => x - y);
+  return sa.every((v, i) => Math.abs(v - sb[i]) <= 0.5);
+}
+
+function sumPercents(list: ReadonlyArray<{ percent: number }>): number {
+  return Math.round(list.reduce((acc, x) => acc + x.percent, 0) * 10) / 10;
+}
+
+function isNearHundred(val: number): boolean {
+  return val >= 95 && val <= 105;
+}
+
 /**
  * Deterministic, free parser for NYCU `crs_exam_score` text.
- * Handles common Traditional Chinese and English patterns:
- * - "期末筆試:100%"
- * - "作業及出席20%;期中考40%;期末考40%"
- * - "1. 課堂作業（30%）：需依進度完成..."
- * - "Midterm 1 & 2: 30% each"
- * - "學生參與課程程度(30%)\n課堂問卷(30%)\n分組專題報告(40%)"
- * - "評分比例:課程參與 40%，期末作品 60%。"
+ * Handles Chinese/English formats and prevents double-counting of:
+ * - Parent/group headers whose following child items sum to the header (e.g. "展演 100%:" + "期中專題 30%" + "期末專題 70%")
+ * - Summary/total lines ("共100%", "合計 100%", "Total 100%")
+ * - Bilingual Chinese + English repeated rubrics
+ * - Same-language summary line followed by detailed repeats
+ * - Prose sub-mentions ("每次佔10%", "35% for each")
+ * - Bonus / plus-minus adjustment lines ("加減10%", "extra credit")
  */
 export function parseGradingScore(rawText: string): ParsedGrading {
-  const cleaned = (rawText || '')
+  const cleaned = decodeHtmlEntities(rawText || '')
     .replace(/\r\n/g, '\n')
     .replace(/\r/g, '\n')
     .replace(/％/g, '%')
@@ -326,7 +365,10 @@ export function parseGradingScore(rawText: string): ParsedGrading {
     };
   }
 
-  // Split by newlines, semicolons, or commas only when not inside parentheses
+  const hasMultiPartCourse =
+    /part\s*(?:one|two|1|2)\s*[:：]|第一部分.*第二部分|兩門課/i.test(cleaned);
+
+  // Split by newlines, semicolons, commas, periods, or '&' (when separating two % clauses) outside parentheses
   const rawSegments: string[] = [];
   let buf = '';
   let depth = 0;
@@ -344,46 +386,103 @@ export function parseGradingScore(rawText: string): ParsedGrading {
   }
   if (buf.trim()) rawSegments.push(buf.trim());
 
-  const items: GradingItem[] = [];
+  // Expand segments containing " & " or top-level "、" where multiple sides carry a '%'
+  // (e.g. "Midterm (50%) & Final (50%)" or "作業30%、期中測驗20%")
+  // Never split inside parentheses or after a top-level item like "3. 課中活動 50%：...、..."
+  const splitAtTopLevel = (text: string, sep: string): string[] => {
+    const out: string[] = [];
+    let cur = '';
+    let d = 0;
+    for (let i = 0; i < text.length; i++) {
+      const ch = text[i];
+      if (ch === '(') d++;
+      else if (ch === ')' && d > 0) d--;
+      if (ch === sep && d === 0) {
+        if (cur.trim()) out.push(cur.trim());
+        cur = '';
+      } else {
+        cur += ch;
+      }
+    }
+    if (cur.trim()) out.push(cur.trim());
+    return out;
+  };
 
+  const expandedSegments: string[] = [];
   for (const seg of rawSegments) {
-    // Skip pure disclaimer/extra lines without '%'
+    let parts = [seg];
+    if (seg.includes('&')) {
+      const ampParts = splitAtTopLevel(seg, '&');
+      if (ampParts.length >= 2 && ampParts.filter((p) => p.includes('%')).length >= 2) {
+        parts = ampParts;
+      }
+    }
+    for (const part of parts) {
+      const isItemWithDescription =
+        /^(?:\d+[.、)）]\s*|[一二三四五六七八九十]+[、.．]\s*|[-*•●▪◦‣·—–]\s*)?[^:%()]{1,30}\s*\d{1,3}(?:\.\d+)?\s*%\s*:/.test(
+          part
+        );
+      if (
+        !isItemWithDescription &&
+        part.includes('、') &&
+        !/各\s*\d{1,3}(?:\.\d+)?\s*%/.test(part)
+      ) {
+        const enumParts = splitAtTopLevel(part, '、');
+        if (enumParts.length >= 2 && enumParts.filter((p) => p.includes('%')).length >= 2) {
+          expandedSegments.push(...enumParts);
+          continue;
+        }
+      }
+      expandedSegments.push(part);
+    }
+  }
+
+  const candidates: RawGradingCandidate[] = [];
+
+  for (const seg of expandedSegments) {
     if (!seg.includes('%')) continue;
 
-    // Remove leading numbering/bullets like "1. ", "(i) ", "● ", "· " or "評分比例:"
+    // Detect whether this segment is a standalone header line like "展演 100%:" or "Exams (70%):"
+    const hasTrailingColon = /[:：]\s*$/.test(seg);
+
+    // Strip common prefixes and numbering/bullets
     let work = seg
-      .replace(/^(評分比例|評量方式|成績計算|配分方式|grading|evaluation|score)\s*[:：]?\s*/i, '')
-      .replace(/^(?:\(\s*[ivxlcdm]+\s*\)\s*|\d+[.、)）]\s*|[一二三四五六七八九十]+[、.．]\s*|[-*•●▪◦‣·—–]\s*)+/i, '')
+      .replace(/^(評分比例|評量方式|評量方法|成績計算|配分方式|成績評量|grading|evaluation|score)\s*[:：]?\s*/i, '')
+      .replace(/^(?:\(\s*[ivxlcdm]+\s*\)\s*|\(\s*\d+\s*\)\s*|\d+[.、)）]\s*|[一二三四五六七八九十]+[、.．]\s*|[-*•●▪◦‣·—–]\s*)+/i, '')
       .trim();
 
-    // Check "Midterm 1 & 2: 30% each" or "期中、期末考各 30%"
+    if (!work) continue;
+
+    // Pattern: "Midterm 1 & 2: 30% each" or "期中、期末考各 30%"
     const eachPattern =
       /^(.+?)\s*[:：]?\s*(\d{1,3}(?:\.\d+)?)\s*%\s*(each|per|各|每項|每次|每個)/i;
     const eachMatch = work.match(eachPattern);
     if (eachMatch) {
       const labelPart = eachMatch[1].trim();
       const val = Number(eachMatch[2]);
-      if (val > 0 && val <= 100) {
-        // Check if two numbered exams like "Midterm 1 & 2"
+      if (val > 0 && val <= 100 && !PROSE_SUB_LABEL_RE.test(labelPart)) {
         const twoExams = labelPart.match(/^(midterm|exam|quiz|期中|小考)\s*1\s*(?:&|and|\/|、|和|及)\s*2/i);
         const count =
           twoExams || /期中.{0,4}期末|midterm.{0,6}final/i.test(labelPart)
             ? 2
             : 1;
         for (let c = 0; c < count; c++) {
-          const itemLabel = count === 2 ? `${labelPart} (#${c + 1})` : labelPart;
-          items.push({
-            label: itemLabel.slice(0, 40),
+          const itemLabel = (count === 2 ? `${labelPart} (#${c + 1})` : labelPart).slice(0, 40);
+          candidates.push({
+            label: itemLabel,
             percent: val,
             category: classifyGradingLabel(labelPart),
+            hasTrailingColon,
+            isCjk: /[\u4e00-\u9fff]/.test(itemLabel),
+            isBonus: BONUS_LABEL_RE.test(itemLabel),
           });
         }
         continue;
       }
     }
 
-    // Check Chinese "各" before percentage: "期中考、期末考各30%"
-    const zhEachMatch = work.match(/^(.+?)各\s*(\d{1,3}(?:\.\d+)?)\s*%/);
+    // Pattern: "期中考、期末考各30%" (only before any ':' or '(' so parenthetical notes like "每次各10%" never hijack the item)
+    const zhEachMatch = work.match(/^([^:()]+?)各\s*(\d{1,3}(?:\.\d+)?)\s*%/);
     if (zhEachMatch) {
       const rawLabels = zhEachMatch[1]
         .split(/[、/及與和]+/)
@@ -392,21 +491,26 @@ export function parseGradingScore(rawText: string): ParsedGrading {
       const val = Number(zhEachMatch[2]);
       if (val > 0 && val <= 100 && rawLabels.length > 0 && rawLabels.length <= 6) {
         for (const lbl of rawLabels) {
-          items.push({
-            label: lbl.slice(0, 40),
+          const itemLabel = lbl.slice(0, 40);
+          candidates.push({
+            label: itemLabel,
             percent: val,
             category: classifyGradingLabel(lbl),
+            hasTrailingColon: false,
+            isCjk: /[\u4e00-\u9fff]/.test(itemLabel),
+            isBonus: BONUS_LABEL_RE.test(itemLabel),
           });
         }
         continue;
       }
     }
 
-    // Standard "Label (30%): description" or "Label (details): 30%" or "Label 30%"
+    // Standard "Label: 30%" or "Label (details): 30%" or "Label (30%)" or "Label 30%"
     const primaryMatch =
       work.match(/^([^:%]{1,55}?)\s*[:：]\s*(\d{1,3}(?:\.\d+)?)\s*%/) ||
       work.match(/^([^:%()]{1,45}?)\s*\(\s*(\d{1,3}(?:\.\d+)?)\s*%\s*\)/) ||
-      work.match(/^([^:%()]{1,45}?)\s+(\d{1,3}(?:\.\d+)?)\s*%/);
+      work.match(/^([^:%()]{1,45}?)\s+(\d{1,3}(?:\.\d+)?)\s*%/) ||
+      work.match(/^([^:%()\d]{1,35}?)\s*(\d{1,3}(?:\.\d+)?)\s*%/);
     if (primaryMatch) {
       const rawLabel = primaryMatch[1]
         .replace(/\s*\([^)]*\)\s*/g, ' ')
@@ -415,70 +519,189 @@ export function parseGradingScore(rawText: string): ParsedGrading {
         .trim();
       const val = Number(primaryMatch[2]);
       if (rawLabel && val > 0 && val <= 100) {
+        if (PROSE_SUB_LABEL_RE.test(rawLabel)) continue;
         const after = work.slice(primaryMatch[0].length).replace(/^[:：\s\-—]+/, '').trim();
-        items.push({
-          label: rawLabel.slice(0, 40),
+        const itemLabel = rawLabel.slice(0, 40);
+        candidates.push({
+          label: itemLabel,
           percent: val,
           category: classifyGradingLabel(rawLabel),
           note: after ? after.slice(0, 80) : undefined,
+          hasTrailingColon,
+          isCjk: /[\u4e00-\u9fff]/.test(itemLabel),
+          isBonus: BONUS_LABEL_RE.test(itemLabel),
         });
         continue;
       }
     }
 
-    // Reversed "30% Homework" format
+    // Reversed "30% Homework" format (skip prose like "35% for each")
     const reverseMatch = work.match(/^(\d{1,3}(?:\.\d+)?)\s*%\s*[:：\-—]?\s*(.{1,45})$/);
     if (reverseMatch) {
       const val = Number(reverseMatch[1]);
       const rawLabel = reverseMatch[2].trim();
-      if (rawLabel && val > 0 && val <= 100) {
-        items.push({
-          label: rawLabel.slice(0, 40),
+      if (rawLabel && val > 0 && val <= 100 && !PROSE_SUB_LABEL_RE.test(rawLabel)) {
+        const itemLabel = rawLabel.slice(0, 40);
+        candidates.push({
+          label: itemLabel,
           percent: val,
           category: classifyGradingLabel(rawLabel),
+          hasTrailingColon,
+          isCjk: /[\u4e00-\u9fff]/.test(itemLabel),
+          isBonus: BONUS_LABEL_RE.test(itemLabel),
         });
       }
     }
   }
 
-  // Fallback: inline scan if multiline splitter found nothing (e.g. "Homework 20% Midterm 40% Final 40%")
-  if (items.length === 0) {
+  // Fallback inline scan if multiline splitter found nothing
+  if (candidates.length === 0) {
     const inlineRegex = /([A-Za-z\u4e00-\u9fff][\w\u4e00-\u9fff\s/&\-]{0,24}?)\s*[:：(]?\s*(\d{1,3}(?:\.\d+)?)\s*%\s*\)?/g;
     let m: RegExpExecArray | null;
     while ((m = inlineRegex.exec(cleaned)) !== null) {
       const lbl = m[1].trim();
       const val = Number(m[2]);
-      if (lbl && val > 0 && val <= 100) {
-        items.push({
+      if (lbl && val > 0 && val <= 100 && !PROSE_SUB_LABEL_RE.test(lbl)) {
+        candidates.push({
           label: lbl.slice(0, 40),
           percent: val,
           category: classifyGradingLabel(lbl),
+          hasTrailingColon: false,
+          isCjk: /[\u4e00-\u9fff]/.test(lbl),
+          isBonus: BONUS_LABEL_RE.test(lbl),
         });
       }
     }
   }
 
+  // --- Deterministic deduplication passes ---
+  let items = candidates.slice();
+
+  // Pass 1: Remove explicit summary/total lines ("共100%", "合計 100%", "Total 100%") when other items exist
+  const withoutTotals = items.filter((it) => !TOTAL_LABEL_RE.test(it.label));
+  if (withoutTotals.length > 0) {
+    items = withoutTotals;
+  }
+
+  // Pass 2: Remove bonus/adjustment lines (e.g. "出席與問答 加減10%") ONLY when non-bonus items already sum to ~100%
+  if (items.some((it) => it.isBonus)) {
+    const nonBonus = items.filter((it) => !it.isBonus);
+    if (nonBonus.length > 0 && isNearHundred(sumPercents(nonBonus))) {
+      items = nonBonus;
+    }
+  }
+
+  // Pass 3: Remove bilingual duplicate (Chinese + English copies of the same rubric)
+  if (!hasMultiPartCourse) {
+    const cjkItems = items.filter((it) => it.isCjk);
+    const latinItems = items.filter((it) => !it.isCjk);
+    if (cjkItems.length > 0 && latinItems.length > 0) {
+      const cjkSum = sumPercents(cjkItems);
+      const latinSum = sumPercents(latinItems);
+      if (
+        (isNearHundred(cjkSum) && isNearHundred(latinSum)) ||
+        samePercentMultiset(
+          cjkItems.map((x) => x.percent),
+          latinItems.map((x) => x.percent)
+        )
+      ) {
+        items = cjkItems;
+      }
+    }
+  }
+
+  // Pass 4: Remove parent/group headers whose following contiguous children sum to the header's percent
+  // e.g. "展演 100%:" followed by "期中專題 30%" + "期末專題 70%"
+  // e.g. "3. 期末專題 40%" followed by "期末專題 30%" + "組間互評 10%"
+  if (!hasMultiPartCourse) {
+    let changed = true;
+    while (changed && sumPercents(items) > 105) {
+      changed = false;
+      const currentTotal = sumPercents(items);
+      for (let i = 0; i < items.length; i++) {
+        const parent = items[i];
+        let running = 0;
+        let matchEnd = -1;
+        for (let j = i + 1; j < items.length; j++) {
+          running = Math.round((running + items[j].percent) * 10) / 10;
+          if (j >= i + 2 && Math.abs(running - parent.percent) <= 0.5) {
+            matchEnd = j;
+            break;
+          }
+          if (running > parent.percent + 0.5) break;
+        }
+        if (matchEnd !== -1) {
+          const newTotal = Math.round((currentTotal - parent.percent) * 10) / 10;
+          if (
+            parent.hasTrailingColon ||
+            parent.percent === 100 ||
+            Math.abs(newTotal - 100) < Math.abs(currentTotal - 100)
+          ) {
+            items.splice(i, 1);
+            changed = true;
+            break;
+          }
+        }
+      }
+    }
+  }
+
+  // Pass 5: Umbrella 100% fallback — if a single 100% item exists and all other items sum to ~100%
+  if (!hasMultiPartCourse && sumPercents(items) > 105) {
+    const idx100 = items.findIndex((it) => Math.abs(it.percent - 100) <= 0.5);
+    if (idx100 !== -1) {
+      const rest = items.filter((_, idx) => idx !== idx100);
+      if (rest.length >= 2 && isNearHundred(sumPercents(rest))) {
+        items = rest;
+      }
+    }
+  }
+
+  // Pass 6: Same-language repeated rubric (summary line followed by repeated detailed paragraphs, e.g. 200%)
+  if (!hasMultiPartCourse && sumPercents(items) > 150 && items.length % 2 === 0) {
+    const half = items.length / 2;
+    const firstHalf = items.slice(0, half);
+    const secondHalf = items.slice(half);
+    if (
+      isNearHundred(sumPercents(firstHalf)) &&
+      isNearHundred(sumPercents(secondHalf)) &&
+      samePercentMultiset(
+        firstHalf.map((x) => x.percent),
+        secondHalf.map((x) => x.percent)
+      )
+    ) {
+      // Keep the detailed half (second) when it has richer notes, otherwise first
+      const firstNotes = firstHalf.filter((x) => x.note).length;
+      const secondNotes = secondHalf.filter((x) => x.note).length;
+      items = secondNotes > firstNotes ? secondHalf : firstHalf;
+    }
+  }
+
+  // Strip internal flags from returned items
+  const finalItems: GradingItem[] = items.map(({ label, percent, category, note }) =>
+    note ? { label, percent, category, note } : { label, percent, category }
+  );
+
   const categoryTotals = emptyCategoryTotals();
   let totalPercent = 0;
 
-  for (const item of items) {
-    categoryTotals[item.category] = Math.round((categoryTotals[item.category] + item.percent) * 10) / 10;
+  for (const item of finalItems) {
+    categoryTotals[item.category] =
+      Math.round((categoryTotals[item.category] + item.percent) * 10) / 10;
     totalPercent = Math.round((totalPercent + item.percent) * 10) / 10;
   }
 
   const examTotal = Math.round((categoryTotals.exam + categoryTotals.quiz) * 10) / 10;
-  const hasNumericBreakdown = items.length > 0 && totalPercent > 0;
+  const hasNumericBreakdown = finalItems.length > 0 && totalPercent > 0;
   const hasExamKeyword =
     /期中考|期末考|筆試|考試|小考|隨堂測驗|\bexam\b|\bmidterm\b|\bquiz\b/i.test(cleaned);
   const noExamDetected = hasNumericBreakdown
-    ? examTotal === 0 && !/無考試|不考試/.test(cleaned)
-      ? true
-      : examTotal === 0
+    ? examTotal === 0
     : /無考試|無期中|無期末|不考試|no exam/i.test(cleaned) && !hasExamKeyword;
 
   return {
     rawText: rawText.trim(),
-    items,
+    items: finalItems,
     totalPercent,
     hasNumericBreakdown,
     categoryTotals,
