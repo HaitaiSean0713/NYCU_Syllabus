@@ -80,6 +80,8 @@ const metaCache = new TtlCache<MetaResponse>(12, 6 * 60 * 60 * 1000);
 const semesterListCache = new TtlCache<SemesterOption[]>(2, 6 * 60 * 60 * 1000);
 const timeCodeCache = new TtlCache<TimeCodeInfo[]>(2, 24 * 60 * 60 * 1000);
 const queryCache = new TtlCache<CoursesQueryResponse>(60, 15 * 60 * 1000);
+const importCatalogCache = new TtlCache<CourseRecord[]>(6, 30 * 60 * 1000);
+const importCatalogPending = new Map<string, Promise<CourseRecord[]>>();
 const syllabusSummaryCache = new TtlCache<CourseSyllabusSummary>(4000, 6 * 60 * 60 * 1000);
 const syllabusDetailCache = new TtlCache<CourseSyllabusDetail>(500, 6 * 60 * 60 * 1000);
 
@@ -535,6 +537,35 @@ async function fetchNycuCourseList(params: {
   return normalizeNycuCourseList(parsed, params.acy, params.sem);
 }
 
+// The public timetable API rejects the whole-week query. Query one weekday at a time,
+// deduplicate overlapping sections and share concurrent requests for the same semester.
+async function getImportCatalog(acy:string, sem:string):Promise<CourseRecord[]> {
+  const key=acy+sem;
+  const cached=importCatalogCache.get(key);
+  if(cached) return cached;
+  const pending=importCatalogPending.get(key);
+  if(pending) return pending;
+  const request=(async()=>{
+    const result=new Map<string,CourseRecord>();
+    let failures=0;
+    const days=['M','T','W','R','F','S','U'];
+    for (let i=0;i<days.length;i+=3) {
+      const batch=await Promise.allSettled(days.slice(i,i+3).map(day=>fetchNycuCourseList({
+        acy,sem,option:'crstime',crstime:PERIOD_ORDER.map(p=>day+p).join(','),selcampus:'**'
+      })));
+      for(const entry of batch) {
+        if(entry.status==='fulfilled') for(const c of entry.value) result.set(c.key,c);
+        else failures++;
+      }
+    }
+    const courses=[...result.values()];
+    if(courses.length) importCatalogCache.set(key,courses,failures?120000:30*60*1000);
+    return courses;
+  })();
+  importCatalogPending.set(key,request);
+  try{return await request;} finally{importCatalogPending.delete(key);}
+}
+
 interface RawOutlineDescription {
   crs_prerequisite?: string;
   crs_outline?: string;
@@ -822,10 +853,13 @@ async function startServer() {
     let queryNote = '';
 
     if (mode === 'import_catalog') {
-      queryOption = 'import_catalog';
-      queryParams = {option:'**',selcampus:'**'};
-      queryNote = '匯入課表用公開課程目錄';
-    } else if (mode === 'keyword' && keyword) {
+      try {
+        const courses=await getImportCatalog(acyRaw,semRaw);
+        res.json({acy:acyRaw,sem:semRaw,courses,totalFetched:courses.length,queryNote:'匯入課表用公開課程目錄',sourceUrl:NYCU_ORIGIN,fetchedAt:new Date().toISOString()} satisfies CoursesQueryResponse);
+      } catch {res.status(502).json({error:'課程目錄暫時無法載入'});}
+      return;
+    }
+    if (mode === 'keyword' && keyword) {
       queryOption = 'crsname';
       queryParams = { option: 'crsname', crsname: keyword, selcampus };
       queryNote = `依課程關鍵字「${keyword}」從官方時間表即時查詢`;

@@ -172,7 +172,7 @@ export function TimetableImportModal({
     if (!semester) return base;
     try {
       const params = new URLSearchParams({acy:semester.slice(0,-1),sem:semester.slice(-1),mode:'import_catalog'});
-      const res = await fetch('/api/courses?'+params, {signal:AbortSignal.timeout(30000)});
+      const res = await fetch('/api/courses?'+params, {signal:AbortSignal.timeout(90000)});
       if (!res.ok) return base;
       const data = await res.json() as CoursesQueryResponse;
       if (data.courses.length) catalogRef.current = {semester,courses:data.courses};
@@ -202,6 +202,7 @@ export function TimetableImportModal({
       const available = await catalogPromise;
       setImportCatalog(available);
       const result = parseTimetableOcr(data.text, data.tsv || '', available);
+      if (!catalogRef.current?.courses.length) result.warnings.push('本學期官方完整課程目錄暫未載入，仍可核對節次並手動補課。');
       setPasteText(data.text);
       setParsedResult(result);
       setEditedSlots(result.allOccupiedSlots);
