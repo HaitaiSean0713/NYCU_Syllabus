@@ -275,7 +275,7 @@ export function TimetableImportModal({
   const handleCommit = (fillAvailableSlots: boolean) => {
     onApply({
       occupiedSlots: sortSlotKeys(editedSlots),
-      courses: editedCourses,
+      courses: [...editedCourses, ...(parsedResult?.unscheduledCourses || []).map((c, index): ImportedCourseItem => ({ id: `unscheduled_${index}`, name: c.name, slots: [], source: 'manual' }))],
       mode: applyMode,
       fillAvailableSlots,
       includeWeekend: showWeekend,

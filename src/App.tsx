@@ -43,6 +43,7 @@ import { TimeGridSelector } from './components/TimeGridSelector';
 import { IncludeExcludeFilter, type FacetOption } from './components/IncludeExcludeFilter';
 import { CourseTable } from './components/CourseTable';
 import { CourseDetailDrawer } from './components/CourseDetailDrawer';
+import { mergeImportedCourses } from './shared/importedCourses';
 import { TimetableView } from './components/TimetableView';
 import {
   TimetableImportModal,
@@ -75,7 +76,7 @@ function loadFromStorage<T>(key: string, fallback: T): T {
 export default function App() {
   const [activeTab, setActiveTab] = useState<ActiveTab>('search');
   const [meta, setMeta] = useState<MetaResponse | null>(null);
-  const [selectedSemester, setSelectedSemester] = useState<string>('1151');
+  const [selectedSemester, setSelectedSemester] = useState<string>('');
 
   // Raw courses returned from NYCU server
   const [rawCourses, setRawCourses] = useState<CourseRecord[]>([]);
@@ -132,7 +133,8 @@ export default function App() {
     done: number;
     total: number;
   }>({ running: false, done: 0, total: 0 });
-  const batchCancelRef = useRef<boolean>(false);
+  const batchGenerationRef = useRef(0);
+  const courseRequestRef = useRef(0);
   const autoLoadedQueryRef = useRef<string>('');
 
   // Persist saved courses and preferred time slots
@@ -276,55 +278,34 @@ export default function App() {
       );
       if (pending.length === 0) return;
 
-      batchCancelRef.current = false;
+      const generation = ++batchGenerationRef.current;
       setSyllabusBatchProgress({ running: true, done: 0, total: pending.length });
-
-      // Mark first chunk loading smoothly
-      const acy = pending[0].acy;
-      const sem = pending[0].sem;
-      const chunkSize = 24;
       let done = 0;
-
       try {
-        for (let i = 0; i < pending.length; i += chunkSize) {
-          if (batchCancelRef.current) break;
-          const chunk = pending.slice(i, i + chunkSize);
-          const loadingPatch: Record<string, CourseSyllabusSummary> = {};
-          for (const c of chunk) {
-            loadingPatch[c.key] = { ...c.syllabus, status: 'loading' };
+        for (let i = 0; i < pending.length; i += 24) {
+          if (batchGenerationRef.current !== generation) return;
+          const chunk = pending.slice(i, i + 24);
+          const patch: Record<string, CourseSyllabusSummary> = {};
+          for (const c of chunk) patch[c.key] = { ...c.syllabus, status: 'loading' };
+          applySyllabusSummaries(patch);
+          try {
+            const res = await fetch('/api/syllabi/batch', {
+              method: 'POST', headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ acy: chunk[0].acy, sem: chunk[0].sem, cosIds: chunk.map(c => c.cosId) }),
+            });
+            if (!res.ok) throw new Error('syllabus request failed');
+            const data = await res.json() as { summaries: Record<string, CourseSyllabusSummary> };
+            for (const c of chunk) patch[c.key] = data.summaries?.[c.key] || { ...c.syllabus, status: 'error' };
+          } catch {
+            for (const c of chunk) patch[c.key] = { ...c.syllabus, status: 'error' };
           }
-          applySyllabusSummaries(loadingPatch);
-
-          const res = await fetch('/api/syllabi/batch', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({
-              acy,
-              sem,
-              cosIds: chunk.map((c) => c.cosId),
-            }),
-          });
-
-          if (!res.ok) {
-            const errPatch: Record<string, CourseSyllabusSummary> = {};
-            for (const c of chunk) {
-              errPatch[c.key] = { ...c.syllabus, status: 'error' };
-            }
-            applySyllabusSummaries(errPatch);
-          } else {
-            const data = (await res.json()) as {
-              summaries: Record<string, CourseSyllabusSummary>;
-            };
-            if (data.summaries) {
-              applySyllabusSummaries(data.summaries);
-            }
-          }
-
+          applySyllabusSummaries(patch);
+          if (batchGenerationRef.current !== generation) return;
           done += chunk.length;
           setSyllabusBatchProgress({ running: true, done, total: pending.length });
         }
       } finally {
-        setSyllabusBatchProgress({ running: false, done, total: pending.length });
+        if (batchGenerationRef.current === generation) setSyllabusBatchProgress({ running: false, done, total: pending.length });
       }
     },
     [applySyllabusSummaries]
@@ -332,6 +313,7 @@ export default function App() {
 
   // Load metadata (semesters, time codes, attributes)
   useEffect(() => {
+    if (!selectedSemester) return;
     const sem = selectedSemester.slice(-1);
     const acy = selectedSemester.slice(0, -1);
     let cancelled = false;
@@ -358,8 +340,11 @@ export default function App() {
       costype?: string;
       keyword?: string;
     }) => {
-      batchCancelRef.current = true;
       const semCode = opts?.semester ?? selectedSemester;
+      if (!semCode) return;
+      const request = ++courseRequestRef.current;
+      ++batchGenerationRef.current;
+      setSyllabusBatchProgress({ running: false, done: 0, total: 0 });
       const sem = semCode.slice(-1);
       const acy = semCode.slice(0, -1);
       const slots = opts?.slots ?? filters.selectedSlots;
@@ -391,37 +376,52 @@ export default function App() {
           throw new Error(errData.error || '讀取課程失敗');
         }
         const data = (await res.json()) as CoursesQueryResponse;
+        if (request !== courseRequestRef.current) return;
         setRawCourses(data.courses);
         setFetchedAt(data.fetchedAt);
         autoLoadedQueryRef.current = '';
       } catch (err) {
+        if (request !== courseRequestRef.current) return;
         setErrorMsg(err instanceof Error ? err.message : '無法連線至課程伺服器');
         setRawCourses([]);
       } finally {
-        setLoadingCourses(false);
+        if (request === courseRequestRef.current) setLoadingCourses(false);
       }
     },
     [selectedSemester, filters.selectedSlots, filters.campuses, remoteCostype, remoteKeyword]
   );
 
-  // Initial fetch on mount
+  // Resolve the latest official semester before requesting courses.
   useEffect(() => {
-    void fetchCourses({ semester: '1151' });
+    let cancelled = false;
+    fetch('/api/meta')
+      .then(async res => {
+        if (!res.ok) throw new Error('無法取得官方學期資料，請重新整理再試。');
+        return await res.json() as MetaResponse;
+      })
+      .then(data => {
+        if (cancelled) return;
+        setMeta(data);
+        setSelectedSemester(data.defaultSemester);
+        void fetchCourses({ semester: data.defaultSemester });
+      })
+      .catch(err => {
+        if (!cancelled) {
+          setErrorMsg(err instanceof Error ? err.message : '無法取得學期資料');
+          setLoadingCourses(false);
+        }
+      });
+    return () => { cancelled = true; };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  // Automatically load syllabi for the first 24 courses once a fresh query returns
+  // Every returned summary is loaded automatically, including later pages.
   useEffect(() => {
     if (loadingCourses || rawCourses.length === 0) return;
     const signature = `${selectedSemester}:${fetchedAt}`;
     if (autoLoadedQueryRef.current === signature) return;
     autoLoadedQueryRef.current = signature;
-    const firstBatch = rawCourses
-      .filter((c) => c.outlineType === 'data' && c.syllabus.status === 'unloaded')
-      .slice(0, 24);
-    if (firstBatch.length > 0) {
-      void loadSyllabiForCourses(firstBatch);
-    }
+    void loadSyllabiForCourses(rawCourses);
   }, [loadingCourses, rawCourses, selectedSemester, fetchedAt, loadSyllabiForCourses]);
 
   // Facets for departments & professors from current fetched courses
@@ -664,13 +664,14 @@ export default function App() {
       return payload.courses;
     });
 
+    setSavedCourses(prev => mergeImportedCourses(prev, rawCourses, payload.courses, selectedSemester, payload.occupiedSlots));
     setShowTimeGrid(true);
     setImportNotice(
       payload.fillAvailableSlots
-        ? `已標記 ${payload.occupiedSlots.length} 個已排節次，並自動將剩餘空堂填入「可上課時段」`
-        : `已標記 ${payload.occupiedSlots.length} 個已排節次，並自動排除衝堂課程`
+        ? `已將課程加入預排課表，標記 ${payload.occupiedSlots.length} 個已排節次，並填入可上課時段`
+        : `已將課程加入預排課表，標記 ${payload.occupiedSlots.length} 個已排節次，並排除衝堂`
     );
-  }, []);
+  }, [rawCourses, selectedSemester]);
 
   const handleResetFilters = () => {
     setFilters((prev) => ({
@@ -704,14 +705,9 @@ export default function App() {
     (remoteCostype ? 1 : 0) +
     (remoteKeyword.trim() ? 1 : 0);
 
-  const semesterOptions = meta?.semesters || [
-    { code: '1151', acy: '115', sem: '1', label: '115 學年度 第 1 學期' },
-    { code: '1142', acy: '114', sem: '2', label: '114 學年度 第 2 學期' },
-    { code: '1141', acy: '114', sem: '1', label: '114 學年度 第 1 學期' },
-  ];
-
+  const semesterOptions = meta?.semesters || [];
   const unloadedInFiltered = filteredCourses.filter(
-    (c) => c.outlineType === 'data' && c.syllabus.status === 'unloaded'
+    c => c.outlineType === 'data' && (c.syllabus.status === 'unloaded' || c.syllabus.status === 'error')
   );
 
   return (
@@ -906,6 +902,7 @@ export default function App() {
                   <select
                     id="semester-select"
                     value={selectedSemester}
+                     disabled={!meta}
                     onChange={(e) => {
                       const next = e.target.value;
                       setSelectedSemester(next);
@@ -913,7 +910,8 @@ export default function App() {
                     }}
                     className="w-full px-2.5 py-1.5 text-xs bg-white border border-[#D8DEE6] rounded-md text-[#111827] focus:outline-none focus:border-[#0B3D6B]"
                   >
-                    {semesterOptions.map((s) => (
+                    {!selectedSemester && <option value="">取得最新學期中…</option>}
+                     {semesterOptions.map((s) => (
                       <option key={s.code} value={s.code}>
                         {s.label}
                       </option>
@@ -1374,7 +1372,8 @@ export default function App() {
                         <button
                           type="button"
                           onClick={() => {
-                            batchCancelRef.current = true;
+                            ++batchGenerationRef.current;
+                             setSyllabusBatchProgress(p => ({ ...p, running: false }));
                           }}
                           className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-md border border-[#D8DEE6] bg-[#F8FAFC] text-xs font-medium text-[#111827] tabular-nums whitespace-nowrap shrink-0"
                         >
@@ -1387,12 +1386,12 @@ export default function App() {
                         unloadedInFiltered.length > 0 && (
                           <button
                             type="button"
-                            onClick={() => void loadSyllabiForCourses(unloadedInFiltered.slice(0, 200))}
+                            onClick={() => void loadSyllabiForCourses(unloadedInFiltered)}
                             className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-md border border-[#0B3D6B] bg-white text-xs font-medium text-[#0B3D6B] hover:bg-[#EFF4F9] whitespace-nowrap shrink-0 tabular-nums"
                           >
                             <FileSearch className="w-3.5 h-3.5" />
                             <span>
-                              載入大綱 ({Math.min(unloadedInFiltered.length, 200)})
+                              重新載入大綱 ({unloadedInFiltered.length})
                             </span>
                           </button>
                         )
@@ -1587,7 +1586,7 @@ export default function App() {
                     <span>{errorMsg}</span>
                     <button
                       type="button"
-                      onClick={() => void fetchCourses()}
+                      onClick={() => selectedSemester ? void fetchCourses() : window.location.reload()}
                       className="px-3 py-1 rounded border border-[#FCA5A5] bg-white text-xs font-medium text-[#B91C1C] hover:bg-[#FEF2F2] whitespace-nowrap shrink-0"
                     >
                       重試
@@ -1605,7 +1604,7 @@ export default function App() {
                   onSelectCourse={(c) => setActiveCourseKey(c.key)}
                   onExcludeDepartment={handleQuickExcludeDepartment}
                   onExcludeTeacher={handleQuickExcludeTeacher}
-                  onLoadSingleSyllabus={(c) => void loadSyllabiForCourses([c])}
+                  onLoadSingleSyllabus={(c) => { if (!syllabusBatchProgress.running) void loadSyllabiForCourses([c]); }}
                 />
 
                 {/* Pagination */}

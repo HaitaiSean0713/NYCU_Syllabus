@@ -1,0 +1,13 @@
+services:
+  - type: web
+    name: nycu-syllabus
+    runtime: node
+    plan: free
+    buildCommand: npm install --include=dev && npm test && npm run build
+    startCommand: npm start
+    healthCheckPath: /api/health
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: NODE_VERSION
+        value: 24

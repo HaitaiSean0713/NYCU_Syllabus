@@ -172,16 +172,12 @@ async function getSemesters(): Promise<SemesterOption[]> {
         const opt = formatSemesterLabel(row.T);
         if (opt) items.push(opt);
       }
-      if (items.length >= 16) break;
+
     }
   }
-  if (items.length === 0) {
-    items.push(
-      { code: '1151', acy: '115', sem: '1', label: '115 學年度 第 1 學期' },
-      { code: '1142', acy: '114', sem: '2', label: '114 學年度 第 2 學期' },
-      { code: '1141', acy: '114', sem: '1', label: '114 學年度 第 1 學期' }
-    );
-  }
+  if (items.length === 0) throw new Error('Official semester list unavailable');
+  const termOrder: Record<string, number> = { '1': 1, '2': 2, X: 3 };
+  items.sort((a, b) => Number(b.acy) - Number(a.acy) || termOrder[b.sem] - termOrder[a.sem]);
   semesterListCache.set('all', items);
   return items;
 }
@@ -273,12 +269,8 @@ async function getMeta(acy: string, sem: string): Promise<MetaResponse> {
     return diff !== 0 ? diff : Number(a.type) - Number(b.type);
   });
 
-  // Prefer the latest non-summer semester with actual courses (e.g. 1151 over future empty 1152)
-  const preferredDefault =
-    semesters.find((s) => s.code === '1151')?.code ||
-    semesters.find((s) => s.sem !== 'X')?.code ||
-    semesters[0]?.code ||
-    '1151';
+  // Latest regular semester listed by the official source (not hard-coded).
+  const preferredDefault = semesters.find(s => s.sem !== 'X')?.code || semesters[0].code;
 
   const result: MetaResponse = {
     semesters,
@@ -758,16 +750,19 @@ async function runWithConcurrency<T, R>(
 
 async function startServer() {
   const app = express();
-  app.use(express.json({ limit: '256kb' }));
+  app.get('/api/health', (_req, res) => res.json({ ok: true }));
+  app.use((req, res, next) => {
+    if (req.path === '/api/timetable/parse-image') return next();
+    return express.json({ limit: '256kb' })(req, res, next);
+  });
 
   // API: Metadata (semesters, time codes, campuses, attributes)
   app.get('/api/meta', async (req: Request, res: Response) => {
-    const acyRaw = typeof req.query.acy === 'string' ? req.query.acy.trim() : '115';
-    const semRaw = typeof req.query.sem === 'string' ? req.query.sem.trim() : '1';
-    const acy = RE_ACY.test(acyRaw) ? acyRaw : '115';
-    const sem = RE_SEM.test(semRaw) ? semRaw : '1';
-
     try {
+      const semesters = await getSemesters();
+      const latest = semesters.find(s => s.sem !== 'X') || semesters[0];
+      const acy = typeof req.query.acy === 'string' && RE_ACY.test(req.query.acy) ? req.query.acy : latest.acy;
+      const sem = typeof req.query.sem === 'string' && RE_SEM.test(req.query.sem) ? req.query.sem : latest.sem;
       const meta = await getMeta(acy, sem);
       res.json(meta);
     } catch (err) {

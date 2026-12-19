@@ -119,6 +119,7 @@ export interface CourseSyllabusDetail extends CourseSyllabusSummary {
 
 export interface CourseRecord {
   key: string; // `${acy}${sem}_${cosId}`
+  importedUnverified?: boolean;
   acy: string;
   sem: string;
   cosId: string;

@@ -18,6 +18,8 @@ interface TimetableViewProps {
 }
 
 const DISPLAY_PERIODS: PeriodCode[] = [
+  'y',
+  'z',
   '1',
   '2',
   '3',
@@ -135,7 +137,7 @@ export function TimetableView({
           <div className="flex items-center gap-3 text-sm text-[#475569] tabular-nums">
             <span>共 {savedCourses.length} 門課</span>
             <span aria-hidden="true" className="text-[#CBD5E1]">·</span>
-            <span>合計 {totalCredits.toFixed(1).replace(/\.0$/, '')} 學分</span>
+            <span>已知學分 {totalCredits.toFixed(1).replace(/\.0$/, '')}{savedCourses.some(c => c.importedUnverified) ? '（部分未確認）' : ''}</span>
             {conflicts.size > 0 && (
               <>
                 <span aria-hidden="true" className="text-[#CBD5E1]">·</span>
@@ -208,6 +210,7 @@ export function TimetableView({
                           <button
                             key={c.key}
                             type="button"
+                            disabled={c.importedUnverified}
                             onClick={() => onSelectCourse(c)}
                             className={`w-full text-left p-1.5 rounded text-xs transition-colors border ${
                               isConflict
@@ -219,7 +222,7 @@ export function TimetableView({
                               {c.cosName}
                             </div>
                             <div className="text-[10px] opacity-80 mt-0.5 truncate font-mono">
-                              {c.rooms[0] || ONLINE_MODE_LABELS[c.onlineMode]}
+                              {c.importedUnverified ? '匯入課程' : c.rooms[0] || ONLINE_MODE_LABELS[c.onlineMode]}
                             </div>
                           </button>
                         ))}
@@ -251,6 +254,7 @@ export function TimetableView({
                   <div className="flex items-center gap-2">
                     <button
                       type="button"
+                      disabled={c.importedUnverified}
                       onClick={() => onSelectCourse(c)}
                       className="font-semibold text-[#111827] hover:text-[#0B3D6B] hover:underline truncate"
                     >
@@ -261,7 +265,7 @@ export function TimetableView({
                     )}
                   </div>
                   <div className="mt-0.5 text-xs text-[#64748B] tabular-nums">
-                    {c.cosId} · {c.depCname} · {c.teacherRaw || '未公布'} · {c.credit} 學分 ·{' '}
+                    {c.importedUnverified ? '匯入課程（學分、教師未確認）' : `${c.cosId} · ${c.depCname} · ${c.teacherRaw || '未公布'} · ${c.credit} 學分`} ·{' '}
                     <span className="font-mono">{c.cosTimeRaw || '無固定節次'}</span>
                   </div>
                 </div>
