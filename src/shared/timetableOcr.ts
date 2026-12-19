@@ -1,12 +1,12 @@
 import { DAY_OPTIONS, DEFAULT_PERIOD_TIMES, PERIOD_ORDER, type CourseRecord, type ImportedCourseItem, type ImportedTimetableResult, type PeriodCode } from './types.ts';
 import { parsePastedTimetableText, sortSlotKeys } from './parser.ts';
 
-type CatalogCourse = Pick<CourseRecord, 'cosId' | 'cosName' | 'cosEngName' | 'slotKeys' | 'cosTimeRaw'>;
-type Box = { text: string; x: number; y: number; w: number; h: number };
+export type CatalogCourse = Pick<CourseRecord, 'cosId' | 'cosName' | 'cosEngName' | 'slotKeys' | 'cosTimeRaw'>;
+export type Box = { text: string; x: number; y: number; w: number; h: number };
 const compact = (s: string) => s.normalize('NFKC').toLowerCase().replace(/[^\p{L}\p{N}]/gu, '');
 const days = DAY_OPTIONS.map(d => d.code);
 
-function readWords(tsv: string): Box[] {
+export function readWords(tsv: string): Box[] {
   return tsv.split(/\r?\n/).flatMap(line => {
     const a = line.split('\t');
     if (a[0] !== '5' || !a[11]?.trim() || Number(a[10]) < 20) return [];
@@ -16,14 +16,14 @@ function readWords(tsv: string): Box[] {
 }
 const cx = (b: Box) => b.x + b.w/2;
 const cy = (b: Box) => b.y + b.h/2;
-function dayIndex(text: string) {
+export function dayIndex(text: string) {
   const s = compact(text).replace(/^(星期|週|周)/,'');
   const i = '一二三四五六日'.indexOf(s);
   if (s.length === 1 && i >= 0) return i;
   if (s === '天') return 6;
   return ['mon','tue','wed','thu','fri','sat','sun'].findIndex(d => s === d || s.startsWith(d) && s.length > 3);
 }
-function matchPeriod(text:string): PeriodCode | undefined {
+export function matchPeriod(text:string): PeriodCode | undefined {
   const s = text.normalize('NFKC').toLowerCase().trim();
   const code = s.match(/^(?:第\s*)?([1-9ynzabcd])(?:\s*節)?$/)?.[1];
   if (code) return code as PeriodCode;
@@ -129,4 +129,48 @@ export function parseTimetableOcr(text: string, tsv: string, catalog: CatalogCou
   const allOccupiedSlots=sortSlotKeys(courses.flatMap(c=>c.slots));
   if (!courses.length) warnings.push('尚未辨識到可核對的課程。請在下方補上課號、名稱與節次，或改用文字匯入。');
   return {viewType:cells.length?'grid':'list',courses,allOccupiedSlots,unscheduledCourses:[],warnings:[...new Set(warnings)],summary:`已辨識 ${courses.length} 門課程、${allOccupiedSlots.length} 個節次（請核對）。`};
+}
+
+export interface GridReading { slots: string[]; text: string }
+const cleanGridName=(text:string)=>{
+  const lines=text.normalize('NFKC').split(/\r?\n/).map(l=>l.trim()).filter(Boolean);
+  // Classroom codes can be appended directly to Chinese course titles.
+  const joined=lines.join(' ').replace(/\s*[A-Z]{0,4}\s*\d{2,5}\s*\[?\s*(?:GF|YM|BA|BM|GR|LJ|KS)?\s*\]?\s*$/i,'').replace(/\s*[A-Z]{1,8}\s*\[\s*(?:GF|YM|BA|BM|GR|LJ|KS)\s*\]?\s*$/i,'').replace(/\s*\[[A-Za-z]{1,4}\]\s*$/,'');
+  return joined.replace(/(?<=\p{Script=Han})\s+(?=\p{Script=Han})/gu,'').replace(/(?<=\p{Script=Han})\s*[A-Z]\s*$/,'').trim();
+};
+function distance(a:string,b:string) {
+  let row=Array.from({length:b.length+1},(_,i)=>i);
+  for(let i=1;i<=a.length;i++){const next=[i];for(let j=1;j<=b.length;j++)next[j]=Math.min(row[j]+1,next[j-1]+1,row[j-1]+(a[i-1]===b[j-1]?0:1));row=next;}
+  return row[b.length];
+}
+function similarity(observed:string, name:string) {
+  const n=compact(observed), c=compact(name);
+  if(!n||c.length<2)return 0;
+  if(n.includes(c)) return 1;
+  if(c.includes(n)&&n.length>=3&&n.length/c.length>=.65)return .9;
+  const head=n.slice(0,c.length);
+  return 1-Math.min(distance(n,c),distance(head,c))/Math.max(c.length,Math.min(n.length,c.length));
+}
+export function parseGridReadings(readings:GridReading[], catalog:CatalogCourse[]): ImportedTimetableResult {
+  const all=[...new Map(catalog.map(c=>[c.cosId,c])).values()];
+  const courses:ImportedCourseItem[]=[];
+  const warnings=['請核對每門課程名稱及節次；已依原圖格子保留上課時段。'];
+  for(const reading of readings){
+    const slots=sortSlotKeys(reading.slots), name=cleanGridName(reading.text);
+    if(!slots.length)continue;
+    const ranked=all.filter(c=>slots.every(s=>c.slotKeys.includes(s))).map(c=>{
+      const score=Math.max(similarity(name,c.cosName),similarity(name,c.cosEngName||''));
+      const exact=sortSlotKeys(c.slotKeys).join(',')===slots.join(',');
+      return {c,score,exact,rank:score+(exact ? .08 : 0)};
+    }).filter(x=>x.score>=.66).sort((a,b)=>b.rank-a.rank);
+    const first=ranked[0], second=ranked[1];
+    const match=first && (!second||first.rank-second.rank>=.07) ? first.c:undefined;
+    const display=match?.cosName || name || '未辨識課程（'+slots.join(',')+'）';
+    const previous=match?courses.find(c=>c.cosId===match.cosId):courses.find(c=>!c.cosId&&compact(c.name)===compact(display)&&name.length>0&&c.slots.some(s=>slots.some(t=>s[0]===t[0]&&Math.abs(PERIOD_ORDER.indexOf(s.slice(1) as PeriodCode)-PERIOD_ORDER.indexOf(t.slice(1) as PeriodCode))===1)));
+    if(previous) previous.slots=sortSlotKeys([...previous.slots,...slots]);
+    else courses.push({id:'grid_'+courses.length,cosId:match?.cosId,name:display,rawTime:match?.cosTimeRaw,slots,source:'image'});
+    if(!match)warnings.push('「'+display+'」未能唯一比對官方課程，已按原圖保留節次，可手動更正課名或課號。');
+  }
+  const allOccupiedSlots=sortSlotKeys(courses.flatMap(c=>c.slots));
+  return {viewType:'grid',courses,allOccupiedSlots,unscheduledCourses:[],warnings:[...new Set(warnings)],summary:`已辨識 ${courses.length} 門課程、${allOccupiedSlots.length} 個節次（請核對）。`};
 }

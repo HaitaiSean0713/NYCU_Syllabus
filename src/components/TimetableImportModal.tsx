@@ -28,7 +28,8 @@ import {
   sortSlotKeys,
 } from '../shared/parser';
 
-import { parseTimetableOcr } from '../shared/timetableOcr';
+import { parseTimetableOcr, parseGridReadings, type GridReading } from '../shared/timetableOcr';
+import { gridRaster, locateGrid, groupOccupiedCells, prepareCell } from '../shared/nycuGrid';
 
 type ImportTab = 'screenshot' | 'text' | 'saved';
 
@@ -196,14 +197,27 @@ export function TimetableImportModal({
           else if(status==='loading language traineddata') setProgress('下載辨識語言模型 '+Math.round(progress*100)+'%');
         },
       });
-      await worker.setParameters({tessedit_pageseg_mode:PSM.AUTO});
-      const {data} = await worker.recognize(previewDataUrl, {}, {text:true,tsv:true});
+      const {canvas,raster}=await gridRaster(previewDataUrl);
+      await worker.setParameters({tessedit_pageseg_mode:PSM.SPARSE_TEXT});
+      const {data} = await worker.recognize(canvas, {}, {text:true,tsv:true});
+      const boxes=locateGrid(raster,data.tsv||'');
+      const groups=groupOccupiedCells(raster,boxes);
+      const readings:GridReading[]=[];
+      if(boxes.length>=15&&groups.length>0&&groups.length<=45){
+        await worker.setParameters({tessedit_pageseg_mode:PSM.SINGLE_BLOCK});
+        for(let i=0;i<groups.length;i++){
+          setProgress('逐格辨識課程 '+(i+1)+' / '+groups.length);
+          const group=groups[i];
+          const cell=await worker.recognize(prepareCell(raster,group.box));
+          readings.push({slots:group.slots,text:cell.data.text});
+        }
+      }
       setProgress('正在比對官方課程…');
       const available = await catalogPromise;
       setImportCatalog(available);
-      const result = parseTimetableOcr(data.text, data.tsv || '', available);
+      const result = readings.length ? parseGridReadings(readings,available) : parseTimetableOcr(data.text, data.tsv || '', available);
       if (!catalogRef.current?.courses.length) result.warnings.push('本學期官方完整課程目錄暫未載入，仍可核對節次並手動補課。');
-      setPasteText(data.text);
+      setPasteText(readings.length?readings.map(r=>r.slots.join(',')+' '+r.text).join('\n'):data.text);
       setParsedResult(result);
       setEditedSlots(result.allOccupiedSlots);
       setEditedCourses(result.courses);
@@ -535,7 +549,7 @@ export function TimetableImportModal({
                           拖放已確認課表截圖至此，或直接按 Ctrl+V / Cmd+V 貼上
                         </p>
                         <p className="text-xs text-[#64748B]">
-                          建議使用含課號的課程清單截圖；若使用週課表，請完整截取星期、節次與課名。首次辨識需下載免費語言模型。
+                          支援陽明交大確認課表（如 MON–SUN、Y/Z/1–9），請完整截取星期與左側節次。首次辨識需下載免費語言模型。
                         </p>
                         <div className="pt-2">
                           <button
@@ -780,7 +794,7 @@ export function TimetableImportModal({
                         className="px-3 py-1.5 flex items-center justify-between gap-2 text-xs"
                       >
                         <div className="min-w-0">
-                          <span className="font-medium text-[#111827]">{c.name}</span>
+                          <input aria-label={'修改課名 '+c.name} value={c.name} onChange={e=>setEditedCourses(prev=>prev.map(item=>item.id===c.id?{...item,name:e.target.value,cosId:undefined,rawTime:undefined}:item))} className="font-medium text-[#111827] border border-transparent hover:border-[#CBD5E1] focus:border-[#0B3D6B] rounded px-1 w-full min-w-0" />
                           {c.cosId && (
                             <span className="ml-1.5 font-mono text-[11px] text-[#64748B]">
                               #{c.cosId}
