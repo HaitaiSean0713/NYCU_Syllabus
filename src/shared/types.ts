@@ -205,6 +205,7 @@ export interface ImportedCourseItem {
   rawTime?: string;
   slots: string[];
   note?: string;
+  candidateIds?: string[];
   source: 'image' | 'text' | 'saved' | 'manual';
 }
 

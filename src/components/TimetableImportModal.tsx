@@ -30,6 +30,7 @@ import {
 
 import { parseTimetableOcr, parseGridReadings, type GridReading } from '../shared/timetableOcr';
 import { gridRaster, locateGrid, groupOccupiedCells, prepareCell } from '../shared/nycuGrid';
+import { prepareTextLine, rankGridVisual } from '../shared/gridTextMatch';
 
 type ImportTab = 'screenshot' | 'text' | 'saved';
 
@@ -204,12 +205,15 @@ export function TimetableImportModal({
       const groups=groupOccupiedCells(raster,boxes);
       const readings:GridReading[]=[];
       if(boxes.length>=15&&groups.length>0&&groups.length<=45){
-        await worker.setParameters({tessedit_pageseg_mode:PSM.SINGLE_BLOCK});
+        const catalogForGrid = await catalogPromise;
         for(let i=0;i<groups.length;i++){
           setProgress('逐格辨識課程 '+(i+1)+' / '+groups.length);
           const group=groups[i];
-          const cell=await worker.recognize(prepareCell(raster,group.box));
-          readings.push({slots:group.slots,text:cell.data.text});
+          const line=prepareTextLine(raster,group.box);
+          await worker.setParameters({tessedit_pageseg_mode:line?PSM.SINGLE_LINE:PSM.SINGLE_BLOCK});
+          const cell=await worker.recognize(line||prepareCell(raster,group.box));
+          const visual=rankGridVisual(raster,group.box,catalogForGrid,group.slots);
+          readings.push({slots:group.slots,text:cell.data.text,visual});
         }
       }
       setProgress('正在比對官方課程…');
@@ -793,8 +797,17 @@ export function TimetableImportModal({
                         key={c.id}
                         className="px-3 py-1.5 flex items-center justify-between gap-2 text-xs"
                       >
-                        <div className="min-w-0">
+                        <div className="min-w-0 flex-1">
                           <input aria-label={'修改課名 '+c.name} value={c.name} onChange={e=>setEditedCourses(prev=>prev.map(item=>item.id===c.id?{...item,name:e.target.value,cosId:undefined,rawTime:undefined}:item))} className="font-medium text-[#111827] border border-transparent hover:border-[#CBD5E1] focus:border-[#0B3D6B] rounded px-1 w-full min-w-0" />
+                          {!c.cosId && !!c.candidateIds?.length && (
+                            <select aria-label={'選擇官方課程 '+c.name} value="" className="block w-full text-xs mt-1 border rounded px-1 py-1 bg-white" onChange={e=>{
+                              const official=importCatalog.find(item=>item.cosId===e.target.value);
+                              if(official)setEditedCourses(prev=>prev.map(item=>item.id===c.id?{...item,cosId:official.cosId,name:official.cosName,rawTime:official.cosTimeRaw}:item));
+                            }}>
+                              <option value="">尚未確認，選擇同時段官方課程</option>
+                              {c.candidateIds.map(id=>importCatalog.find(item=>item.cosId===id)).filter((item):item is CourseRecord=>!!item).map(item=><option key={item.cosId} value={item.cosId}>{item.cosName} · {item.cosId} · {item.cosTimeRaw}</option>)}
+                            </select>
+                          )}
                           {c.cosId && (
                             <span className="ml-1.5 font-mono text-[11px] text-[#64748B]">
                               #{c.cosId}

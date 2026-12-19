@@ -131,7 +131,7 @@ export function parseTimetableOcr(text: string, tsv: string, catalog: CatalogCou
   return {viewType:cells.length?'grid':'list',courses,allOccupiedSlots,unscheduledCourses:[],warnings:[...new Set(warnings)],summary:`已辨識 ${courses.length} 門課程、${allOccupiedSlots.length} 個節次（請核對）。`};
 }
 
-export interface GridReading { slots: string[]; text: string }
+export interface GridReading { slots: string[]; text: string; visual?: {id:string;score:number;roomScore:number;nameScore:number}[] }
 const cleanGridName=(text:string)=>{
   const lines=text.normalize('NFKC').split(/\r?\n/).map(l=>l.trim()).filter(Boolean);
   // Classroom codes can be appended directly to Chinese course titles.
@@ -160,15 +160,19 @@ export function parseGridReadings(readings:GridReading[], catalog:CatalogCourse[
     if(!slots.length)continue;
     const ranked=all.filter(c=>slots.every(s=>c.slotKeys.includes(s))).map(c=>{
       const score=Math.max(similarity(name,c.cosName),similarity(name,c.cosEngName||''));
+      const visual=reading.visual?.find(v=>v.id===c.cosId);
+      const room=compact(c.cosTimeRaw.match(/-([^,;]+)/)?.[1]||'');
+      const roomHit=room.length>=3&&compact(reading.text).includes(room.replace(/(?:gf|ym|ba|bm|gr|lj|ks)$/,''));
+      const visualRank=visual ? visual.score+visual.roomScore*.12 : 0;
       const exact=sortSlotKeys(c.slotKeys).join(',')===slots.join(',');
-      return {c,score,exact,rank:score+(exact ? .08 : 0)};
-    }).filter(x=>x.score>=.66).sort((a,b)=>b.rank-a.rank);
+      return {c,score,exact,visual,rank:Math.max(score+(roomHit?.14:0),visualRank)+(exact ? .08 : 0)};
+    }).filter(x=>x.score>=.66||(x.visual?.score||0)>=.47).sort((a,b)=>b.rank-a.rank);
     const first=ranked[0], second=ranked[1];
-    const match=first && (!second||first.rank-second.rank>=.07) ? first.c:undefined;
-    const display=match?.cosName || name || '未辨識課程（'+slots.join(',')+'）';
+    const match=first && (!second||first.rank-second.rank>=.055) && (first.score>=.66||(first.visual?.score||0)>=.55) ? first.c:undefined;
+    const display=match?.cosName || (first?.visual && first.visual.score>=.49 ? first.c.cosName : undefined) || name || '未辨識課程（'+slots.join(',')+'）';
     const previous=match?courses.find(c=>c.cosId===match.cosId):courses.find(c=>!c.cosId&&compact(c.name)===compact(display)&&name.length>0&&c.slots.some(s=>slots.some(t=>s[0]===t[0]&&Math.abs(PERIOD_ORDER.indexOf(s.slice(1) as PeriodCode)-PERIOD_ORDER.indexOf(t.slice(1) as PeriodCode))===1)));
     if(previous) previous.slots=sortSlotKeys([...previous.slots,...slots]);
-    else courses.push({id:'grid_'+courses.length,cosId:match?.cosId,name:display,rawTime:match?.cosTimeRaw,slots,source:'image'});
+    else courses.push({id:'grid_'+courses.length,cosId:match?.cosId,name:display,rawTime:match?.cosTimeRaw,slots,candidateIds:[...new Set([...ranked.map(x=>x.c.cosId),...all.filter(c=>slots.every(s=>c.slotKeys.includes(s))).map(c=>c.cosId)])],source:'image'});
     if(!match)warnings.push('「'+display+'」未能唯一比對官方課程，已按原圖保留節次，可手動更正課名或課號。');
   }
   const allOccupiedSlots=sortSlotKeys(courses.flatMap(c=>c.slots));
