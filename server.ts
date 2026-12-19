@@ -4,7 +4,6 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createServer as createViteServer } from 'vite';
-import { GoogleGenAI } from '@google/genai';
 import {
   CAMPUS_OPTIONS,
   DEFAULT_PERIOD_TIMES,
@@ -27,7 +26,6 @@ import type {
 import {
   cleanAttributeName,
   detectOnlineMode,
-  normalizeImportedTimetable,
   parseCosTime,
   parseGradingScore,
   splitTeachers,
@@ -751,10 +749,7 @@ async function runWithConcurrency<T, R>(
 async function startServer() {
   const app = express();
   app.get('/api/health', (_req, res) => res.json({ ok: true }));
-  app.use((req, res, next) => {
-    if (req.path === '/api/timetable/parse-image') return next();
-    return express.json({ limit: '256kb' })(req, res, next);
-  });
+  app.use(express.json({ limit: '256kb' }));
 
   // API: Metadata (semesters, time codes, campuses, attributes)
   app.get('/api/meta', async (req: Request, res: Response) => {
@@ -826,7 +821,11 @@ async function startServer() {
     };
     let queryNote = '';
 
-    if (mode === 'keyword' && keyword) {
+    if (mode === 'import_catalog') {
+      queryOption = 'import_catalog';
+      queryParams = {option:'**',selcampus:'**'};
+      queryNote = '匯入課表用公開課程目錄';
+    } else if (mode === 'keyword' && keyword) {
       queryOption = 'crsname';
       queryParams = { option: 'crsname', crsname: keyword, selcampus };
       queryNote = `依課程關鍵字「${keyword}」從官方時間表即時查詢`;
@@ -963,240 +962,6 @@ async function startServer() {
       res.status(502).json({ error: '無法讀取該課程的完整大綱。' });
     }
   });
-
-  // API: Parse uploaded NYCU confirmed timetable screenshot via Gemini Vision (server-side, store: false)
-  const ALLOWED_IMAGE_MIME = new Set(['image/png', 'image/jpeg', 'image/webp']);
-  const MAX_IMAGE_BYTES = 5 * 1024 * 1024;
-
-  function matchesImageMagicBytes(buf: Buffer, mimeType: string): boolean {
-    if (buf.length < 12) return false;
-    if (mimeType === 'image/png') {
-      return buf[0] === 0x89 && buf[1] === 0x50 && buf[2] === 0x4e && buf[3] === 0x47;
-    }
-    if (mimeType === 'image/jpeg') {
-      return buf[0] === 0xff && buf[1] === 0xd8 && buf[2] === 0xff;
-    }
-    if (mimeType === 'image/webp') {
-      return (
-        buf.subarray(0, 4).toString('ascii') === 'RIFF' &&
-        buf.subarray(8, 12).toString('ascii') === 'WEBP'
-      );
-    }
-    return false;
-  }
-
-  const TIMETABLE_SYSTEM_INSTRUCTION = `你是國立陽明交通大學（NYCU）課表截圖精準辨識專家。
-你的任務是從使用者上傳的截圖（可能來自 cos.nycu.edu.tw/#/checkcourse 已確認課表、timetable.nycu.edu.tw、個人課表或手機截圖）精準辨識「所有已有課程的名稱與確切節次」。
-
-請嚴格遵守 NYCU 官方星期與節次代碼：
-星期代碼：
-- 星期一 / 一 / Mon = M
-- 星期二 / 二 / Tue = T
-- 星期三 / 三 / Wed = W
-- 星期四 / 四 / Thu = R
-- 星期五 / 五 / Fri = F
-- 星期六 / 六 / Sat = S
-- 星期日 / 日 / Sun = U
-
-節次代碼與對應時間（務必核對左側節次欄與時間，不可錯位）：
-- y = 06:00~06:50
-- z = 07:00~07:50
-- 1 = 08:00~08:50
-- 2 = 09:00~09:50
-- 3 = 10:10~11:00
-- 4 = 11:10~12:00
-- n = 12:20~13:10（常標示為 n、N 或 午，非常重要！不可跳過或誤認成 4 或 5）
-- 5 = 13:20~14:10
-- 6 = 14:20~15:10
-- 7 = 15:30~16:20
-- 8 = 16:30~17:20
-- 9 = 17:30~18:20
-- a = 18:30~19:20（常標示為 a 或 A）
-- b = 19:30~20:20（常標示為 b 或 B）
-- c = 20:30~21:20（常標示為 c 或 C）
-- d = 21:30~22:20（常標示為 d 或 D）
-
-精準辨識規則：
-1. 若截圖為「週課表網格（grid）」：
-   - 先辨識每一欄的星期標題，以及每一列的節次代碼與時間。
-   - 若同一個課程方塊或相同課名跨越多列（例如跨過 3 和 4），必須把「每一節」都完整列出（如 ["M3", "M4"]），不可只列第一節。
-   - 特別仔細確認午休 n 列的位置：區分課程是在 n 上方（3、4）還是 n 下方（5、6）。
-   - 空白格代表沒課，絕對不可填入。
-   - 若同一門課在一週出現多次（例如週二 3-4 和週四 5），合併於同一筆或各自列出皆可，但 slots 必須完整正確。
-   - 同一格內若有兩門課程（衝堂），兩門課都要列出。
-2. 若截圖為「課程清單表格（list）」：
-   - 若表格中有 NYCU 時間欄位（如 M34-ED202[GF]、T56W2-EC114[GF]、R78n），請將原始時間字串完整抄入 rawTime，並將每個展開的節次填入 slots（如 ["M3","M4"]）。
-   - 若有 6 碼當期課號（如 514001），請抄入 cosId。
-3. 無固定節次或註明「非同步/無時間/未排」的課程請放在 unscheduledCourses，不要猜測節次。
-4. 辨識完成後請自我檢查一次：所有輸出 slots 的星期與節次是否真的與截圖中該課程方塊的行列交叉點完全一致。
-5. 若圖片模糊、被裁切、缺少左側節次欄或有任何不確定之處，請在 warnings 中具體說明（使用繁體中文）。`;
-
-  const TIMETABLE_JSON_SCHEMA = {
-    type: 'object',
-    properties: {
-      viewType: {
-        type: 'string',
-        enum: ['grid', 'list', 'mixed', 'unknown'],
-        description: '截圖形式：週課表網格、課程清單表格、混合或無法判斷。',
-      },
-      courses: {
-        type: 'array',
-        description: '截圖中有明確上課節次的已選課程清單。',
-        items: {
-          type: 'object',
-          properties: {
-            cosId: {
-              type: 'string',
-              description: '若截圖可見當期課號（例如 514001）則填入，否則留空字串。',
-            },
-            name: {
-              type: 'string',
-              description: '課程名稱（盡量忠實呈現截圖中的課名）。',
-            },
-            rawTime: {
-              type: 'string',
-              description: '若截圖有原始時間代碼（如 M34-ED202[GF]）請原樣填入，否則留空字串。',
-            },
-            slots: {
-              type: 'array',
-              items: { type: 'string' },
-              description: '展開後的每個單一 NYCU 節次代碼，例如 ["M3", "M4", "Wn", "Ra"]。',
-            },
-            note: {
-              type: 'string',
-              description: '教室或備註（若辨識到）。',
-            },
-          },
-          required: ['name', 'slots'],
-        },
-      },
-      unscheduledCourses: {
-        type: 'array',
-        description: '有列在截圖中但無固定節次或為非同步遠距的課程。',
-        items: {
-          type: 'object',
-          properties: {
-            name: { type: 'string' },
-            reason: { type: 'string' },
-          },
-          required: ['name', 'reason'],
-        },
-      },
-      warnings: {
-        type: 'array',
-        items: { type: 'string' },
-        description: '辨識不確定、圖片被裁切、缺少節次列或模糊的提醒。',
-      },
-      summary: {
-        type: 'string',
-        description: '一句簡短繁體中文摘要說明辨識結果。',
-      },
-    },
-    required: ['viewType', 'courses', 'unscheduledCourses', 'warnings', 'summary'],
-  };
-
-  app.post(
-    '/api/timetable/parse-image',
-    express.json({ limit: '8mb' }),
-    async (req: Request, res: Response) => {
-      const body = req.body as { imageBase64?: unknown; mimeType?: unknown };
-      const rawMime = typeof body?.mimeType === 'string' ? body.mimeType.trim().toLowerCase() : '';
-      const rawBase64 = typeof body?.imageBase64 === 'string' ? body.imageBase64.trim() : '';
-
-      if (!ALLOWED_IMAGE_MIME.has(rawMime)) {
-        res.status(400).json({ error: '僅支援 PNG、JPEG 或 WebP 格式的課表截圖。' });
-        return;
-      }
-
-      const base64Data = rawBase64.replace(/^data:image\/[a-zA-Z0-9+.-]+;base64,/, '');
-      if (!base64Data || base64Data.length > Math.ceil((MAX_IMAGE_BYTES * 4) / 3) + 64) {
-        res.status(400).json({ error: '截圖檔案過大或內容無效（上限 5MB）。' });
-        return;
-      }
-
-      const imageBuffer = Buffer.from(base64Data, 'base64');
-      if (imageBuffer.length === 0 || imageBuffer.length > MAX_IMAGE_BYTES) {
-        res.status(400).json({ error: '截圖檔案大小超過 5MB 上限或格式錯誤。' });
-        return;
-      }
-
-      if (!matchesImageMagicBytes(imageBuffer, rawMime)) {
-        res.status(400).json({ error: '圖片檔頭驗證失敗，請上傳有效的 PNG、JPEG 或 WebP 截圖。' });
-        return;
-      }
-
-      const apiKey = process.env.GEMINI_API_KEY;
-      if (!apiKey) {
-        res.status(503).json({
-          error: '伺服器尚未設定截圖辨識金鑰（GEMINI_API_KEY），請在環境變數設定後再試，或暫時改用文字貼上／手動點選匯入。',
-        });
-        return;
-      }
-
-      try {
-        const ai = new GoogleGenAI({
-          apiKey,
-          httpOptions: { headers: { 'User-Agent': 'aistudio-build' } },
-        });
-
-        const interaction = await ai.interactions.create({
-          model: 'gemini-helium',
-          system_instruction: TIMETABLE_SYSTEM_INSTRUCTION,
-          generation_config: { thinking_level: 'medium' },
-          store: false,
-          input: [
-            {
-              type: 'image',
-              mime_type: rawMime,
-              data: imageBuffer.toString('base64'),
-            },
-            {
-              type: 'text',
-              text: '請仔細逐欄逐列核對這張陽明交大（NYCU）課表截圖，輸出所有已排課程的名稱、rawTime（若有）與精確單一節次代碼（slots）。',
-            },
-          ],
-          response_format: {
-            type: 'text',
-            mime_type: 'application/json',
-            schema: TIMETABLE_JSON_SCHEMA,
-          },
-        });
-
-        const outputText = (interaction.output_text || '').trim();
-        if (!outputText) {
-          res.status(502).json({ error: '截圖辨識未回傳內容，請換一張更清晰的截圖再試。' });
-          return;
-        }
-
-        const parsedJson = safeJsonParse<Record<string, unknown>>(outputText);
-        if (!parsedJson) {
-          res.status(502).json({ error: '截圖辨識結果格式解析失敗，請重試一次。' });
-          return;
-        }
-
-        const normalized = normalizeImportedTimetable(parsedJson);
-        res.json(normalized);
-      } catch (err: unknown) {
-        const msg = err instanceof Error ? err.message : String(err);
-        console.error('Timetable image parse error:', msg);
-        if (/429|RESOURCE_EXHAUSTED/i.test(msg)) {
-          res.status(429).json({
-            error: '辨識服務目前請求過於頻繁，請稍候片刻再試，或暫時改用貼上時間代碼方式匯入。',
-          });
-          return;
-        }
-        if (/401|403|API_KEY_INVALID|PERMISSION_DENIED/i.test(msg)) {
-          res.status(502).json({
-            error: '伺服器辨識金鑰驗證失敗，請檢查 Settings > Secrets 中的 GEMINI_API_KEY 設定。',
-          });
-          return;
-        }
-        res.status(502).json({
-          error: '課表截圖辨識失敗，請確認截圖包含完整星期與左側節次欄後重試。',
-        });
-      }
-    }
-  );
 
   // Mount Vite in dev, static dist/ in prod
   const isProd = process.env.NODE_ENV === 'production';

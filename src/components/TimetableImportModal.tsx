@@ -16,6 +16,7 @@ import {
   DAY_OPTIONS,
   DEFAULT_PERIOD_TIMES,
   type CourseRecord,
+  type CoursesQueryResponse,
   type ImportedCourseItem,
   type ImportedTimetableResult,
   type PeriodCode,
@@ -27,11 +28,14 @@ import {
   sortSlotKeys,
 } from '../shared/parser';
 
+import { parseTimetableOcr } from '../shared/timetableOcr';
+
 type ImportTab = 'screenshot' | 'text' | 'saved';
 
 export interface ApplyImportedSchedulePayload {
   occupiedSlots: string[];
   courses: ImportedCourseItem[];
+  catalog?: CourseRecord[];
   mode: 'replace' | 'merge';
   fillAvailableSlots: boolean;
   includeWeekend: boolean;
@@ -44,6 +48,8 @@ interface TimetableImportModalProps {
   onClose: () => void;
   existingOccupiedSlots: string[];
   savedCourses: CourseRecord[];
+  catalog: CourseRecord[];
+  semester: string;
   timeCodes: TimeCodeInfo[];
   onApply: (payload: ApplyImportedSchedulePayload) => void;
 }
@@ -69,6 +75,8 @@ export function TimetableImportModal({
   onClose,
   existingOccupiedSlots,
   savedCourses,
+  catalog,
+  semester,
   timeCodes,
   onApply,
 }: TimetableImportModalProps) {
@@ -77,9 +85,13 @@ export function TimetableImportModal({
 
   // Screenshot state
   const [previewDataUrl, setPreviewDataUrl] = useState<string>('');
-  const [imageMime, setImageMime] = useState<string>('');
   const [imageName, setImageName] = useState<string>('');
   const [parsingImage, setParsingImage] = useState(false);
+  const [progress, setProgress] = useState('準備辨識模型…');
+  const [manualText, setManualText] = useState('');
+  const [importCatalog, setImportCatalog] = useState<CourseRecord[]>([]);
+  const busyRef = useRef(false);
+  const catalogRef = useRef<{semester:string; courses:CourseRecord[]} | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
   // Text paste state
@@ -110,6 +122,7 @@ export function TimetableImportModal({
   }, [open, onClose]);
 
   const acceptImageFile = useCallback(async (file: File) => {
+    if (busyRef.current) return;
     setErrorMsg(null);
     if (!ALLOWED_TYPES.has(file.type)) {
       setErrorMsg('僅支援 PNG、JPEG 或 WebP 格式的截圖。');
@@ -122,7 +135,6 @@ export function TimetableImportModal({
     try {
       const dataUrl = await readFileAsDataUrl(file);
       setPreviewDataUrl(dataUrl);
-      setImageMime(file.type);
       setImageName(file.name || 'pasted-timetable.png');
       setParsedResult(null);
       setEditedSlots([]);
@@ -153,48 +165,91 @@ export function TimetableImportModal({
     return () => window.removeEventListener('paste', onPaste);
   }, [open, tab, acceptImageFile]);
 
-  const handleAnalyzeScreenshot = async () => {
-    if (!previewDataUrl || !imageMime) return;
-    setParsingImage(true);
-    setErrorMsg(null);
+  // Retrieve public course metadata only; screenshot, OCR text and school credentials never leave the device.
+  const getCatalog = async () => {
+    const base = [...catalog, ...savedCourses].filter(c => c.acy + c.sem === semester && !c.importedUnverified);
+    if (catalogRef.current?.semester === semester) return [...base, ...catalogRef.current.courses];
+    if (!semester) return base;
     try {
-      const res = await fetch('/api/timetable/parse-image', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          imageBase64: previewDataUrl,
-          mimeType: imageMime,
-        }),
+      const params = new URLSearchParams({acy:semester.slice(0,-1),sem:semester.slice(-1),mode:'import_catalog'});
+      const res = await fetch('/api/courses?'+params, {signal:AbortSignal.timeout(30000)});
+      if (!res.ok) return base;
+      const data = await res.json() as CoursesQueryResponse;
+      if (data.courses.length) catalogRef.current = {semester,courses:data.courses};
+      return [...base,...data.courses];
+    } catch { return base; }
+  };
+
+  const handleAnalyzeScreenshot = async () => {
+    if (!previewDataUrl || busyRef.current) return;
+    busyRef.current = true;
+    setParsingImage(true);
+    setProgress('首次使用需下載免費辨識模型，請稍候…');
+    setErrorMsg(null);
+    let worker: Awaited<ReturnType<typeof import('tesseract.js')['createWorker']>> | undefined;
+    try {
+      const catalogPromise = getCatalog();
+      const {createWorker, PSM} = await import('tesseract.js');
+      worker = await createWorker(['chi_tra','eng'], 1, {
+        logger: ({status,progress}) => {
+          if(status==='recognizing text') setProgress('正在辨識課表 '+Math.round(progress*100)+'%');
+          else if(status==='loading language traineddata') setProgress('下載辨識語言模型 '+Math.round(progress*100)+'%');
+        },
       });
-      const data = (await res.json().catch(() => ({}))) as ImportedTimetableResult & {
-        error?: string;
-      };
-      if (!res.ok) {
-        throw new Error(data.error || '截圖辨識失敗，請稍後重試。');
-      }
-      setParsedResult(data);
-      setEditedSlots(sortSlotKeys(data.allOccupiedSlots));
-      setEditedCourses(data.courses);
+      await worker.setParameters({tessedit_pageseg_mode:PSM.AUTO});
+      const {data} = await worker.recognize(previewDataUrl, {}, {text:true,tsv:true});
+      setProgress('正在比對官方課程…');
+      const available = await catalogPromise;
+      setImportCatalog(available);
+      const result = parseTimetableOcr(data.text, data.tsv || '', available);
+      setPasteText(data.text);
+      setParsedResult(result);
+      setEditedSlots(result.allOccupiedSlots);
+      setEditedCourses(result.courses);
     } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : '無法連線至辨識服務。');
+      console.error('Local OCR failed',err);
+      setErrorMsg('圖片辨識暫時失敗，請確認網路可下載辨識模型後重試，或改用貼上課表文字／課號。');
     } finally {
+      try { await worker?.terminate(); } catch { /* Already stopped */ }
+      busyRef.current = false;
       setParsingImage(false);
     }
   };
 
-  const handleParseText = () => {
+  const handleParseText = async () => {
+    if (busyRef.current) return;
+    busyRef.current = true;
+    setParsingImage(true);
     setErrorMsg(null);
-    const result = parsePastedTimetableText(pasteText);
-    if (result.allOccupiedSlots.length === 0) {
-      setErrorMsg(result.warnings[0] || '未偵測到 NYCU 時間代碼，請檢查格式後重試。');
-      return;
-    }
-    setParsedResult(result);
-    setEditedSlots(sortSlotKeys(result.allOccupiedSlots));
-    setEditedCourses(result.courses);
+    try {
+      const available = await getCatalog();
+      setImportCatalog(available);
+      const result = parseTimetableOcr(pasteText,'',available);
+      result.courses = result.courses.map(c=>({...c,source:'text'}));
+      result.warnings = result.warnings.filter(w=>!w.startsWith('圖片文字'));
+      if (!result.courses.length) {
+        setErrorMsg('未找到課程，請貼上正確的六位課號、課名或時間代碼（如 M34）。');
+        return;
+      }
+      setParsedResult(result);
+      setEditedSlots(result.allOccupiedSlots);
+      setEditedCourses(result.courses);
+    } finally { busyRef.current=false; setParsingImage(false); }
+  };
+
+  const handleAddManual = () => {
+    const result = parseTimetableOcr(manualText,'',importCatalog.length?importCatalog:catalog);
+    if (!result.courses.length) { setErrorMsg('請輸入可辨識的課號，或課名及節次（例如 微積分 M34）。'); return; }
+    setErrorMsg(null);
+    const added=result.courses.map((c,i):ImportedCourseItem=>({...c,id:'manual_'+Date.now()+'_'+i,source:'manual'}));
+    const remaining = editedCourses.filter(c=>!added.some(a=>a.cosId&&a.cosId===c.cosId));
+    setEditedCourses([...remaining,...added]);
+    setEditedSlots(sortSlotKeys([...editedSlots,...added.flatMap(c=>c.slots)]));
+    setManualText('');
   };
 
   const handleLoadFromSaved = () => {
+    setImportCatalog([]);
     setErrorMsg(null);
     if (savedCourses.length === 0) {
       setErrorMsg('目前預排課表是空的，可以先在課程列表加入課程，或改用截圖匯入。');
@@ -275,6 +330,7 @@ export function TimetableImportModal({
   const handleCommit = (fillAvailableSlots: boolean) => {
     onApply({
       occupiedSlots: sortSlotKeys(editedSlots),
+      catalog: importCatalog,
       courses: [...editedCourses, ...(parsedResult?.unscheduledCourses || []).map((c, index): ImportedCourseItem => ({ id: `unscheduled_${index}`, name: c.name, slots: [], source: 'manual' }))],
       mode: applyMode,
       fillAvailableSlots,
@@ -350,7 +406,7 @@ export function TimetableImportModal({
                 <span>cos.nycu.edu.tw 確認課表</span>
                 <ExternalLink className="w-3 h-3" />
               </a>{' '}
-              截圖上傳（支援 Ctrl+V 直接貼上），或貼上時間代碼文字；圖片僅用於即時辨識，不會儲存在伺服器。
+              截圖或複製選課清單文字。<strong>完全免費、免 API Key</strong>；圖片在你的裝置內辨識，不會上傳至伺服器。
             </div>
           </div>
 
@@ -367,6 +423,7 @@ export function TimetableImportModal({
                   role="tab"
                   aria-selected={tab === 'screenshot'}
                   onClick={() => {
+                    if (busyRef.current) return;
                     setTab('screenshot');
                     setErrorMsg(null);
                   }}
@@ -384,6 +441,7 @@ export function TimetableImportModal({
                   role="tab"
                   aria-selected={tab === 'text'}
                   onClick={() => {
+                    if (busyRef.current) return;
                     setTab('text');
                     setErrorMsg(null);
                   }}
@@ -401,6 +459,7 @@ export function TimetableImportModal({
                   role="tab"
                   aria-selected={tab === 'saved'}
                   onClick={() => {
+                    if (busyRef.current) return;
                     setTab('saved');
                     setErrorMsg(null);
                   }}
@@ -475,7 +534,7 @@ export function TimetableImportModal({
                           拖放已確認課表截圖至此，或直接按 Ctrl+V / Cmd+V 貼上
                         </p>
                         <p className="text-xs text-[#64748B]">
-                          支援週課表網格或課程清單表格（建議完整截取「星期」與左側「節次／時間欄」以達最高準確度）。
+                          建議使用含課號的課程清單截圖；若使用週課表，請完整截取星期、節次與課名。首次辨識需下載免費語言模型。
                         </p>
                         <div className="pt-2">
                           <button
@@ -502,7 +561,7 @@ export function TimetableImportModal({
                         {parsingImage ? (
                           <>
                             <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                            <span>正在逐格辨識課表時段…</span>
+                            <span>{progress}</span>
                           </>
                         ) : (
                           <>
@@ -524,7 +583,7 @@ export function TimetableImportModal({
                       htmlFor="paste-timetable-text"
                       className="block text-xs font-medium text-[#475569] mb-1.5"
                     >
-                      貼上選課清單文字或 NYCU 時間代碼（每行一門課）
+                      貼上確認課表、課號或 NYCU 時間代碼（每行一門課）
                     </label>
                     <textarea
                       id="paste-timetable-text"
@@ -539,10 +598,10 @@ export function TimetableImportModal({
                     <button
                       type="button"
                       onClick={handleParseText}
-                      disabled={!pasteText.trim()}
+                      disabled={!pasteText.trim() || parsingImage}
                       className="inline-flex items-center gap-1.5 px-4 py-2 rounded-md bg-[#0B3D6B] text-white text-xs font-medium hover:bg-[#082E52] disabled:opacity-50"
                     >
-                      <span>解析時間代碼</span>
+                      <span>{parsingImage ? '正在比對官方資料…' : '解析課表'}</span>
                     </button>
                   </div>
                 </div>
@@ -751,6 +810,14 @@ export function TimetableImportModal({
                 </div>
               )}
 
+              <div className="space-y-1.5">
+                <label htmlFor="manual-course" className="text-xs font-medium text-[#111827]">補上遺漏或錯誤的課程（可先移除錯誤項目）</label>
+                <div className="flex gap-2">
+                  <input id="manual-course" className="flex-1 min-w-0 border rounded px-2 py-2 text-xs" value={manualText} onChange={e=>setManualText(e.target.value)} placeholder="六位課號，或課名 M34" />
+                  <button type="button" onClick={handleAddManual} className="px-3 rounded bg-[#0B3D6B] text-white text-xs">加入</button>
+                </div>
+                {tab === 'screenshot' && <details className="text-xs text-[#64748B]"><summary>查看辨識出的原始文字</summary><pre className="whitespace-pre-wrap max-h-40 overflow-auto">{pasteText}</pre></details>}
+              </div>
               {/* Unscheduled courses note */}
               {parsedResult.unscheduledCourses.length > 0 && (
                 <div className="text-xs text-[#64748B] bg-[#F8FAFC] border border-[#E2E6EC] rounded-md px-3 py-2">
@@ -804,7 +871,7 @@ export function TimetableImportModal({
             <button
               type="button"
               onClick={() => handleCommit(false)}
-              disabled={editedSlots.length === 0}
+              disabled={editedSlots.length === 0 && editedCourses.length === 0}
               className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-md border border-[#C2410C] bg-white text-xs font-medium text-[#C2410C] hover:bg-[#FFF7ED] disabled:opacity-50"
             >
               <span>僅標記並排除衝堂</span>

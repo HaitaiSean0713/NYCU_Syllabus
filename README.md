@@ -16,7 +16,7 @@ npm test
 ## 公開網站（Render）
 使用 [Render Blueprint](https://render.com/deploy?repo=https://github.com/HaitaiSean0713/NYCU_Syllabus) 部署此儲存庫的 main 分支，選擇免費方案。部署完成後，Render 提供可直接開啟的 HTTPS 網址。免費實例閒置時可能需要等待喚醒。
 
-若要使用課表圖片辨識，請在服務的 Environment 設定有效的 GEMINI_API_KEY（僅在後端使用，不要提交至 GitHub）。未設定時可用文字匯入。公開網站的 Gemini 使用量由金鑰持有人承擔。
+課表圖片辨識採用免費開源 Tesseract.js，在瀏覽器內執行繁體中文及英文 OCR。無需 API Key、登入或付費；首次使用需下載語言模型。也可直接貼上官方確認課表文字、課號或時間代碼，核對後加入預排課表。
 
 ## 行為
 - 開啟時先取得官方學期清單，預設最新的一般學期。

@@ -664,7 +664,7 @@ export default function App() {
       return payload.courses;
     });
 
-    setSavedCourses(prev => mergeImportedCourses(prev, rawCourses, payload.courses, selectedSemester, payload.occupiedSlots));
+    setSavedCourses(prev => mergeImportedCourses(prev, [...rawCourses, ...(payload.catalog || [])], payload.courses, selectedSemester, payload.occupiedSlots));
     setShowTimeGrid(true);
     setImportNotice(
       payload.fillAvailableSlots
@@ -1659,6 +1659,8 @@ export default function App() {
         onClose={() => setImportModalOpen(false)}
         existingOccupiedSlots={filters.occupiedSlots}
         savedCourses={savedCourses}
+        catalog={rawCourses}
+        semester={selectedSemester}
         timeCodes={meta?.timeCodes || []}
         onApply={handleApplyImportedSchedule}
       />
