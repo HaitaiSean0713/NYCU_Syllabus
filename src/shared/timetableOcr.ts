@@ -166,11 +166,12 @@ export function parseGridReadings(readings:GridReading[], catalog:CatalogCourse[
       const roomHit=roomCode.length>=3&&compact(reading.text).includes(roomCode);
       const visualRank=visual ? visual.score+visual.roomScore*.25 : 0;
       const exact=sortSlotKeys(c.slotKeys).join(',')===slots.join(',');
-      return {c,score,exact,visual,rank:Math.max(score+(roomHit?.14:0),visualRank)+(exact ? .08 : 0)};
+      return {c,score,exact,visual,rank:Math.max(score,visualRank)+(roomHit ? .18 : 0)+(exact ? .08 : 0)};
     }).filter(x=>x.score>=.66||(x.visual?.score||0)>=.47).sort((a,b)=>b.rank-a.rank);
     const first=ranked[0], second=ranked[1];
     const match=first && (!second||first.rank-second.rank>=.045) && (first.score>=.66||(first.visual?.score||0)>=.55) ? first.c:undefined;
-    const display=match?.cosName || (first?.visual && first.visual.score>=.49 ? first.c.cosName : undefined) || name || '未辨識課程（'+slots.join(',')+'）';
+    const sharedName=first&&second&&first.c.cosName.replace(/[A-Z]$/,'')===second.c.cosName.replace(/[A-Z]$/,'')?first.c.cosName.replace(/[A-Z]$/,''):undefined;
+    const display=match?.cosName || sharedName || (first?.visual && first.visual.score>=.49 ? first.c.cosName : undefined) || name || '未辨識課程（'+slots.join(',')+'）';
     const previous=match?courses.find(c=>c.cosId===match.cosId):courses.find(c=>!c.cosId&&compact(c.name)===compact(display)&&name.length>0&&c.slots.some(s=>slots.some(t=>s[0]===t[0]&&Math.abs(PERIOD_ORDER.indexOf(s.slice(1) as PeriodCode)-PERIOD_ORDER.indexOf(t.slice(1) as PeriodCode))===1)));
     if(previous) previous.slots=sortSlotKeys([...previous.slots,...slots]);
     else courses.push({id:'grid_'+courses.length,cosId:match?.cosId,name:display,rawTime:match?.cosTimeRaw,slots,candidateIds:[...new Set([...ranked.map(x=>x.c.cosId),...all.filter(c=>slots.every(s=>c.slotKeys.includes(s))).map(c=>c.cosId)])],source:'image'});

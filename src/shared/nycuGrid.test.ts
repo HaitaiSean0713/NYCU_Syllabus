@@ -38,3 +38,10 @@ test('per-cell recognition preserves observed periods and resolves official titl
  assert.equal(parsed.courses[1].name,'未收錄的課程');
  assert.deepEqual(parsed.allOccupiedSlots,['M2','M3','M4','T5','T6']);
 });
+
+test('room code resolves same-name sections and keeps exact observed slots',()=>{
+ const slots=['M5','M6','M7'];
+ const c=[{cosId:'500001',cosName:'資料管理',cosEngName:'Data Management',slotKeys:slots,cosTimeRaw:'M567-MB415[GF]'},{cosId:'500002',cosName:'資料管理',cosEngName:'Data Management',slotKeys:slots,cosTimeRaw:'M567-MB312[GF]'}];
+ const result=parseGridReadings([{slots,text:'資料管理\nMB312[GF]'}],c);
+ assert.equal(result.courses[0].cosId,'500002');
+});

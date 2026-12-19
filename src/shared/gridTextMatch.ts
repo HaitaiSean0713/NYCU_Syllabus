@@ -1,7 +1,7 @@
 import type {Raster,CellBox} from './nycuGrid.ts';
 import type {CatalogCourse} from './timetableOcr.ts';
 
-type Mask = {w:number;h:number;data:Float32Array};
+type Mask = {w:number;h:number;data:Float32Array;near?:Float32Array};
 const H=20;
 function mask(im:Raster,x0:number,y0:number,x1:number,y1:number):Mask|null {
   let l=x1,r=x0,t=y1,b=y0;
@@ -34,8 +34,8 @@ function textLines(im:Raster,b:CellBox){
   return lines;
 }
 // Upscale actual foreground text without feeding empty card area to the OCR engine.
-export function prepareTextLine(im:Raster,b:CellBox){
-  const line=textLines(im,b)[0]; if(!line)return null;
+export function prepareTextLine(im:Raster,b:CellBox,index=0){
+  const line=textLines(im,b)[index]; if(!line)return null;
   const w=line.x1-line.x0,h=line.y1-line.y0;
   const raw=document.createElement('canvas');raw.width=w;raw.height=h;
   const ctx=raw.getContext('2d')!,p=ctx.createImageData(w,h);
@@ -57,6 +57,12 @@ function render(text:string,font:string):Mask|null {
   return mask(ctx.getImageData(0,0,c.width,c.height),0,0,c.width,c.height);
 }
 function score(a:Mask,b:Mask,scale:number,shift:number,dy:number){
+  if(!b.near){
+    b.near=new Float32Array(b.data.length);
+    for(let y=0;y<H;y++)for(let x=0;x<b.w;x++){
+      let v=0;for(let dy=-1;dy<=1;dy++)for(let dx=-1;dx<=1;dx++)if(x+dx>=0&&x+dx<b.w&&y+dy>=0&&y+dy<H)v=Math.max(v,b.data[(y+dy)*b.w+x+dx]);b.near[y*b.w+x]=v;
+    }
+  }
   const width=Math.min(a.w,Math.round(b.w*scale)), full=Math.round(b.w*scale);
   if(width<16||full>a.w*1.10)return 0;
   let aa=0,bb=0,ab=0,near=0;
@@ -65,8 +71,7 @@ function score(a:Mask,b:Mask,scale:number,shift:number,dy:number){
     const v=a.data[y*a.w+x],q=(bx>=0&&bx<b.w&&by>=0&&by<H)?b.data[by*b.w+bx]:0;
     aa+=v;bb+=q;ab+=Math.min(v,q);
     if(v>.15){
-      let m=q;
-      for(let yy=Math.max(0,by-1);yy<=Math.min(H-1,by+1);yy++)for(let xx=Math.max(0,bx-1);xx<=Math.min(b.w-1,bx+1);xx++)m=Math.max(m,b.data[yy*b.w+xx]);
+      const m=bx>=0&&bx<b.w&&by>=0&&by<H?b.near[by*b.w+bx]:0;
       near+=Math.min(v,m);
     }
   }

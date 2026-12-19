@@ -231,8 +231,15 @@ export function TimetableImportModal({
           const line=prepareTextLine(raster,group.box);
           await worker.setParameters({tessedit_pageseg_mode:line?PSM.SINGLE_LINE:PSM.SINGLE_BLOCK});
           const cell=await worker.recognize(line||prepareCell(raster,group.box));
+          const secondLine=prepareTextLine(raster,group.box,1);
+          let text=cell.data.text;
+          if(secondLine){
+            await worker.setParameters({tessedit_char_whitelist:'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789[]-'});
+            try { const room=await worker.recognize(secondLine); text+='\n'+room.data.text; }
+            finally { await worker.setParameters({tessedit_char_whitelist:''}); }
+          }
           const visual=rankGridVisual(raster,group.box,catalogForGrid,group.slots);
-          readings.push({slots:group.slots,text:cell.data.text,visual});
+          readings.push({slots:group.slots,text,visual});
         }
       }
       setProgress('正在比對官方課程…');
