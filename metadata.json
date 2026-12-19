@@ -1,0 +1,6 @@
+{
+  "name": "NYCU 課程篩選器",
+  "description": "免費讀取國立陽明交通大學官方課程時間表與課程大綱，支援可上課時段、評量方式與佔比、校區、線上授課與課程屬性篩選，並提供開課單位與授課教師的反向排除功能。",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
