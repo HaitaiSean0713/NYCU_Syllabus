@@ -114,7 +114,9 @@ export function GradingBar({ syllabus }: { syllabus: CourseSyllabusSummary }) {
       </div>
       {parsed.totalPercent > 105 && (
         <div className="text-[10px] text-[#64748B] tabular-nums">
-          原綱含多段或加分（合計 {parsed.totalPercent}%）
+          {parsed.isMultiPart
+            ? `原綱含多單元／多段獨立評量（合計 ${parsed.totalPercent}%）`
+            : `原綱含多軌或加分說明（合計 ${parsed.totalPercent}%）`}
         </div>
       )}
     </div>

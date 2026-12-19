@@ -1,4 +1,5 @@
 import { useState, useCallback, useEffect } from 'react';
+import { ImageUp } from 'lucide-react';
 import {
   DAY_OPTIONS,
   DEFAULT_PERIOD_TIMES,
@@ -7,10 +8,17 @@ import {
   type ScheduleMatchMode,
   type TimeCodeInfo,
 } from '../shared/types';
+import { computeAvailableSlotsFromOccupied } from '../shared/parser';
 
 interface TimeGridSelectorProps {
   selectedSlots: string[];
   onChange: (slots: string[]) => void;
+  occupiedSlots?: string[];
+  occupiedSlotLabels?: Record<string, string[]>;
+  onOccupiedChange?: (slots: string[]) => void;
+  excludeOccupiedSlots?: boolean;
+  onExcludeOccupiedChange?: (val: boolean) => void;
+  onOpenImport?: () => void;
   scheduleMode: ScheduleMatchMode;
   onScheduleModeChange: (mode: ScheduleMatchMode) => void;
   includeUnscheduled: boolean;
@@ -25,6 +33,12 @@ const EXTRA_EARLY_PERIODS: PeriodCode[] = ['y', 'z'];
 export function TimeGridSelector({
   selectedSlots,
   onChange,
+  occupiedSlots = [],
+  occupiedSlotLabels = {},
+  onOccupiedChange,
+  excludeOccupiedSlots = true,
+  onExcludeOccupiedChange,
+  onOpenImport,
   scheduleMode,
   onScheduleModeChange,
   includeUnscheduled,
@@ -34,9 +48,18 @@ export function TimeGridSelector({
   const [showEarly, setShowEarly] = useState(false);
   const [showEvening, setShowEvening] = useState(false);
   const [showWeekend, setShowWeekend] = useState(false);
+  const [editTarget, setEditTarget] = useState<'available' | 'occupied'>('available');
   const [dragAction, setDragAction] = useState<'add' | 'remove' | null>(null);
 
   const selectedSet = new Set(selectedSlots);
+  const occupiedSet = new Set(occupiedSlots);
+
+  // Auto-expand weekend / early / evening if occupied slots fall in those ranges
+  useEffect(() => {
+    if (occupiedSlots.some((s) => s.startsWith('S') || s.startsWith('U'))) setShowWeekend(true);
+    if (occupiedSlots.some((s) => s.endsWith('y') || s.endsWith('z'))) setShowEarly(true);
+    if (occupiedSlots.some((s) => ['a', 'b', 'c', 'd'].includes(s.slice(-1)))) setShowEvening(true);
+  }, [occupiedSlots]);
 
   const timeMap = new Map<PeriodCode, string>();
   for (const tc of timeCodes) {
@@ -58,16 +81,33 @@ export function TimeGridSelector({
 
   const applySlot = useCallback(
     (key: string, action: 'add' | 'remove') => {
+      if (editTarget === 'occupied' && onOccupiedChange) {
+        const next = new Set(occupiedSlots);
+        if (action === 'add') next.add(key);
+        else next.delete(key);
+        onOccupiedChange(Array.from(next));
+        return;
+      }
       const next = new Set(selectedSlots);
       if (action === 'add') next.add(key);
       else next.delete(key);
       onChange(Array.from(next));
     },
-    [selectedSlots, onChange]
+    [editTarget, onOccupiedChange, occupiedSlots, selectedSlots, onChange]
   );
 
   const toggleDay = (day: DayCode) => {
     const dayKeys = visiblePeriods.map((p) => `${day}${p}`);
+    if (editTarget === 'occupied' && onOccupiedChange) {
+      const allSelected = dayKeys.every((k) => occupiedSet.has(k));
+      const next = new Set(occupiedSlots);
+      for (const k of dayKeys) {
+        if (allSelected) next.delete(k);
+        else next.add(k);
+      }
+      onOccupiedChange(Array.from(next));
+      return;
+    }
     const allSelected = dayKeys.every((k) => selectedSet.has(k));
     const next = new Set(selectedSlots);
     for (const k of dayKeys) {
@@ -79,6 +119,16 @@ export function TimeGridSelector({
 
   const togglePeriodRow = (period: PeriodCode) => {
     const rowKeys = visibleDays.map((d) => `${d.code}${period}`);
+    if (editTarget === 'occupied' && onOccupiedChange) {
+      const allSelected = rowKeys.every((k) => occupiedSet.has(k));
+      const next = new Set(occupiedSlots);
+      for (const k of rowKeys) {
+        if (allSelected) next.delete(k);
+        else next.add(k);
+      }
+      onOccupiedChange(Array.from(next));
+      return;
+    }
     const allSelected = rowKeys.every((k) => selectedSet.has(k));
     const next = new Set(selectedSlots);
     for (const k of rowKeys) {
@@ -86,6 +136,17 @@ export function TimeGridSelector({
       else next.add(k);
     }
     onChange(Array.from(next));
+  };
+
+  const handleFillFreeSlots = () => {
+    const free = computeAvailableSlotsFromOccupied(occupiedSlots, {
+      includeWeekend: showWeekend,
+      includeEarly: showEarly,
+      includeEvening: showEvening,
+    });
+    onChange(free);
+    onScheduleModeChange('subset');
+    onExcludeOccupiedChange?.(true);
   };
 
   const applyPreset = (periods: PeriodCode[], days: DayCode[] = ['M', 'T', 'W', 'R', 'F']) => {
@@ -165,19 +226,97 @@ export function TimeGridSelector({
           </button>
         </div>
 
-        <div className="flex items-center gap-3 text-xs text-[#475569]">
-          <span className="tabular-nums">已選 {selectedSlots.length} 節</span>
+        <div className="flex flex-wrap items-center gap-2.5 text-xs text-[#475569]">
+          {onOccupiedChange && (
+            <div
+              role="group"
+              aria-label="點擊格子編輯模式"
+              className="inline-flex items-center p-0.5 rounded bg-[#EEF2F6]"
+            >
+              <button
+                type="button"
+                onClick={() => setEditTarget('available')}
+                className={`px-2 py-0.5 rounded text-[11px] font-medium transition-colors whitespace-nowrap ${
+                  editTarget === 'available'
+                    ? 'bg-white text-[#0B3D6B] shadow-sm'
+                    : 'text-[#64748B] hover:text-[#111827]'
+                }`}
+              >
+                勾選可上課
+              </button>
+              <button
+                type="button"
+                onClick={() => setEditTarget('occupied')}
+                className={`px-2 py-0.5 rounded text-[11px] font-medium transition-colors whitespace-nowrap ${
+                  editTarget === 'occupied'
+                    ? 'bg-white text-[#C2410C] shadow-sm'
+                    : 'text-[#64748B] hover:text-[#111827]'
+                }`}
+              >
+                標記已有課
+              </button>
+            </div>
+          )}
+          <span className="tabular-nums">可上課 {selectedSlots.length} 節</span>
           {selectedSlots.length > 0 && (
             <button
               type="button"
               onClick={() => onChange([])}
-              className="text-[#B91C1C] hover:underline whitespace-nowrap shrink-0"
+              className="text-[#64748B] hover:text-[#B91C1C] hover:underline whitespace-nowrap shrink-0"
             >
-              清空時段
+              清空可上課
             </button>
           )}
         </div>
       </div>
+
+      {/* Occupied Timetable Status & Quick Actions */}
+      {occupiedSlots.length > 0 && (
+        <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 rounded-md border border-[#FDBA74] bg-[#FFF7ED] text-xs text-[#9A3412]">
+          <div className="flex flex-wrap items-center gap-3">
+            <span className="font-medium tabular-nums">
+              已排課程 {occupiedSlots.length} 節
+            </span>
+            <label className="inline-flex items-center gap-1.5 cursor-pointer select-none text-[#7C2D12]">
+              <input
+                type="checkbox"
+                checked={excludeOccupiedSlots}
+                onChange={(e) => onExcludeOccupiedChange?.(e.target.checked)}
+                className="rounded border-[#FDBA74] accent-[#C2410C]"
+              />
+              <span>自動排除衝堂課程</span>
+            </label>
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={handleFillFreeSlots}
+              className="px-2.5 py-1 rounded border border-[#0B3D6B] bg-white text-[#0B3D6B] font-medium hover:bg-[#EFF4F9] transition-colors whitespace-nowrap"
+            >
+              自動填入剩餘空堂
+            </button>
+            {onOpenImport && (
+              <button
+                type="button"
+                onClick={onOpenImport}
+                className="inline-flex items-center gap-1 px-2.5 py-1 rounded border border-[#FDBA74] bg-white text-[#9A3412] hover:bg-[#FFEDD5] transition-colors whitespace-nowrap"
+              >
+                <ImageUp className="w-3 h-3" />
+                <span>重新匯入</span>
+              </button>
+            )}
+            {onOccupiedChange && (
+              <button
+                type="button"
+                onClick={() => onOccupiedChange([])}
+                className="text-[#B91C1C] hover:underline whitespace-nowrap"
+              >
+                清除已排
+              </button>
+            )}
+          </div>
+        </div>
+      )}
 
       {/* Interactive Weekly Grid */}
       <div className="overflow-x-auto select-none border border-[#E2E6EC] rounded-md bg-white">
@@ -238,28 +377,41 @@ export function TimeGridSelector({
                   {visibleDays.map((day) => {
                     const key = `${day.code}${period}`;
                     const active = selectedSet.has(key);
+                    const occupied = occupiedSet.has(key);
+                    const occNames = occupiedSlotLabels[key] || [];
+                    const isPressed = editTarget === 'occupied' ? occupied : active;
+                    const tooltip = occupied
+                      ? `${day.label} 第 ${period.toUpperCase()} 節 (${timeRange}) — 已排課${occNames.length > 0 ? `：${occNames.join(' / ')}` : ''}`
+                      : `${day.label} 第 ${period.toUpperCase()} 節 (${timeRange})`;
                     return (
                       <td key={key} className="p-0.5 border-r last:border-r-0 border-[#EEF2F6]">
                         <button
                           type="button"
-                          aria-label={`${day.label} 第 ${period.toUpperCase()} 節 (${timeRange})`}
-                          aria-pressed={active}
+                          title={tooltip}
+                          aria-label={tooltip}
+                          aria-pressed={isPressed}
                           onMouseDown={(e) => {
                             e.preventDefault();
-                            const action = active ? 'remove' : 'add';
+                            const action = isPressed ? 'remove' : 'add';
                             setDragAction(action);
                             applySlot(key, action);
                           }}
                           onMouseEnter={() => {
                             if (dragAction) applySlot(key, dragAction);
                           }}
-                          className={`w-full h-5 rounded-[3px] transition-colors flex items-center justify-center focus-visible:outline-2 focus-visible:outline-[#0B3D6B] ${
-                            active
-                              ? 'bg-[#0B3D6B] text-white font-medium'
-                              : 'bg-white hover:bg-[#EFF4F9] text-transparent'
+                          className={`w-full h-5 rounded-[3px] transition-colors flex items-center justify-center focus-visible:outline-2 focus-visible:outline-[#0B3D6B] text-[10px] ${
+                            occupied && active
+                              ? 'bg-[#B45309] text-white font-medium'
+                              : occupied
+                                ? 'bg-[#C2410C] text-white font-medium hover:bg-[#9A3412]'
+                                : active
+                                  ? 'bg-[#0B3D6B] text-white font-medium'
+                                  : editTarget === 'occupied'
+                                    ? 'bg-white hover:bg-[#FFF7ED] text-transparent'
+                                    : 'bg-white hover:bg-[#EFF4F9] text-transparent'
                           }`}
                         >
-                          {active ? '✓' : '·'}
+                          {occupied ? '已' : active ? '✓' : '·'}
                         </button>
                       </td>
                     );
@@ -271,46 +423,59 @@ export function TimeGridSelector({
         </table>
       </div>
 
-      {/* Match mode options */}
-      <div className="flex flex-wrap items-center justify-between gap-3 pt-0.5 text-xs text-[#475569]">
-        <div
-          role="group"
-          aria-label="時段符合模式"
-          className="inline-flex items-center p-0.5 rounded-md bg-[#EEF2F6]"
-        >
-          <button
-            type="button"
-            onClick={() => onScheduleModeChange('subset')}
-            className={`px-2.5 py-1 rounded text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
-              scheduleMode === 'subset'
-                ? 'bg-white text-[#0B3D6B] shadow-sm'
-                : 'text-[#475569] hover:text-[#111827]'
-            }`}
+      {/* Match mode & compact legend */}
+      <div className="flex flex-wrap items-center justify-between gap-2 pt-0.5 text-xs text-[#475569]">
+        <div className="flex flex-wrap items-center gap-3">
+          <div
+            role="group"
+            aria-label="時段符合模式"
+            className="inline-flex items-center p-0.5 rounded-md bg-[#EEF2F6]"
           >
-            完全不衝堂
-          </button>
-          <button
-            type="button"
-            onClick={() => onScheduleModeChange('overlap')}
-            className={`px-2.5 py-1 rounded text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
-              scheduleMode === 'overlap'
-                ? 'bg-white text-[#0B3D6B] shadow-sm'
-                : 'text-[#475569] hover:text-[#111827]'
-            }`}
-          >
-            有重疊即列出
-          </button>
+            <button
+              type="button"
+              onClick={() => onScheduleModeChange('subset')}
+              className={`px-2.5 py-1 rounded text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
+                scheduleMode === 'subset'
+                  ? 'bg-white text-[#0B3D6B] shadow-sm'
+                  : 'text-[#475569] hover:text-[#111827]'
+              }`}
+            >
+              完全符合
+            </button>
+            <button
+              type="button"
+              onClick={() => onScheduleModeChange('overlap')}
+              className={`px-2.5 py-1 rounded text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
+                scheduleMode === 'overlap'
+                  ? 'bg-white text-[#0B3D6B] shadow-sm'
+                  : 'text-[#475569] hover:text-[#111827]'
+              }`}
+            >
+              有重疊即列
+            </button>
+          </div>
+
+          <label className="inline-flex items-center gap-1.5 cursor-pointer select-none">
+            <input
+              type="checkbox"
+              checked={includeUnscheduled}
+              onChange={(e) => onIncludeUnscheduledChange(e.target.checked)}
+              className="rounded border-[#CBD5E1] accent-[#0B3D6B]"
+            />
+            <span>含無固定節次</span>
+          </label>
         </div>
 
-        <label className="inline-flex items-center gap-1.5 cursor-pointer select-none">
-          <input
-            type="checkbox"
-            checked={includeUnscheduled}
-            onChange={(e) => onIncludeUnscheduledChange(e.target.checked)}
-            className="rounded border-[#CBD5E1] text-[#0B3D6B] focus:ring-[#0B3D6B]"
-          />
-          <span>包含無固定節次／非同步遠距課</span>
-        </label>
+        <div className="flex items-center gap-3 text-[11px] text-[#64748B]">
+          <span className="inline-flex items-center gap-1">
+            <span className="w-2.5 h-2.5 rounded-[2px] bg-[#0B3D6B]" />
+            <span>可上課</span>
+          </span>
+          <span className="inline-flex items-center gap-1">
+            <span className="w-2.5 h-2.5 rounded-[2px] bg-[#C2410C]" />
+            <span>已有課</span>
+          </span>
+        </div>
       </div>
     </div>
   );

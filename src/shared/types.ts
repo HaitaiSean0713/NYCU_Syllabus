@@ -78,6 +78,7 @@ export interface ParsedGrading {
   categoryTotals: Record<GradingCategory, number>;
   examTotal: number; // exam + quiz
   noExamDetected: boolean;
+  isMultiPart?: boolean;
 }
 
 export interface CourseSyllabusSummary {
@@ -178,6 +179,41 @@ export interface FilterState {
   // Credit range
   minCredit: number | null;
   maxCredit: number | null;
+  // User's already-enrolled / confirmed timetable slots to exclude
+  occupiedSlots: string[];
+  excludeOccupiedSlots: boolean;
+  // User's department & grade eligibility filter
+  studentDepartment: string;
+  studentGrade: StudentGrade | '';
+  excludeRestrictedCourses: boolean;
+}
+
+export type StudentGrade = 'u1' | 'u2' | 'u3' | 'u4' | 'master' | 'phd';
+
+export interface CourseRestrictionInfo {
+  allowedDepts: string[];
+  excludedDepts: string[];
+  allowedGrades: StudentGrade[];
+  summaryTags: string[];
+}
+
+export interface ImportedCourseItem {
+  id: string;
+  cosId?: string;
+  name: string;
+  rawTime?: string;
+  slots: string[];
+  note?: string;
+  source: 'image' | 'text' | 'saved' | 'manual';
+}
+
+export interface ImportedTimetableResult {
+  viewType: 'grid' | 'list' | 'mixed' | 'unknown';
+  courses: ImportedCourseItem[];
+  unscheduledCourses: Array<{ name: string; reason: string }>;
+  allOccupiedSlots: string[];
+  warnings: string[];
+  summary: string;
 }
 
 export interface CourseAttributeOption {
@@ -329,4 +365,50 @@ export const INITIAL_FILTERS: FilterState = {
   includeFileOnlySyllabus: true,
   minCredit: null,
   maxCredit: null,
+  occupiedSlots: [],
+  excludeOccupiedSlots: true,
+  studentDepartment: '',
+  studentGrade: '',
+  excludeRestrictedCourses: true,
 };
+
+export const STUDENT_GRADE_OPTIONS: ReadonlyArray<{
+  value: StudentGrade | '';
+  label: string;
+}> = [
+  { value: '', label: '不指定年級' },
+  { value: 'u1', label: '大一' },
+  { value: 'u2', label: '大二' },
+  { value: 'u3', label: '大三' },
+  { value: 'u4', label: '大四（含延畢）' },
+  { value: 'master', label: '碩士班' },
+  { value: 'phd', label: '博士班' },
+];
+
+export const COMMON_NYCU_DEPTS: readonly string[] = [
+  '資訊工程學系',
+  '電機工程學系',
+  '中醫學系',
+  '醫學系',
+  '牙醫學系',
+  '藥學系',
+  '生命科學系',
+  '生物科技學系',
+  '生物醫學工程學系',
+  '人文社會學系',
+  '光電工程學系',
+  '材料科學與工程學系',
+  '機械工程學系',
+  '土木工程學系',
+  '電子物理學系',
+  '應用化學系',
+  '應用數學系',
+  '工業工程與管理學系',
+  '管理科學系',
+  '運輸與物流管理學系',
+  '資訊管理與財務金融學系',
+  '外國語文學系',
+  '傳播與科技學系',
+  '建築學系',
+  '百川學士學位學程',
+];

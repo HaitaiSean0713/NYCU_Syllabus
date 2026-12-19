@@ -12,6 +12,7 @@ import {
   type CourseRecord,
 } from '../shared/types';
 import { GradingBar } from './GradingBar';
+import { parseCourseRestrictions } from '../shared/parser';
 
 interface CourseTableProps {
   courses: CourseRecord[];
@@ -219,6 +220,15 @@ export function CourseTable({
                       </>
                     )}
                   </div>
+                  {(() => {
+                    const restriction = parseCourseRestrictions(course);
+                    if (restriction.summaryTags.length === 0) return null;
+                    return (
+                      <div className="mt-1 text-[11px] font-medium text-[#B45309] leading-snug">
+                        {restriction.summaryTags.join(' · ')}
+                      </div>
+                    );
+                  })()}
                   {course.memo && (
                     <p
                       className="mt-1 text-[11px] text-[#64748B] line-clamp-2 leading-snug"

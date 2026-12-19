@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import {
   Ban,
   Bookmark,
@@ -39,30 +39,53 @@ export function CourseDetailDrawer({
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
+  const onCloseRef = useRef(onClose);
+  const onDetailLoadedRef = useRef(onDetailLoaded);
   useEffect(() => {
-    if (!course) {
+    onCloseRef.current = onClose;
+  }, [onClose]);
+  useEffect(() => {
+    onDetailLoadedRef.current = onDetailLoaded;
+  }, [onDetailLoaded]);
+
+  const courseKey = course?.key ?? null;
+  const courseAcy = course?.acy ?? '';
+  const courseSem = course?.sem ?? '';
+  const courseCosId = course?.cosId ?? '';
+  const courseOutlineType = course?.outlineType ?? 'none';
+
+  // Separate Escape listener so it never triggers syllabus refetches
+  useEffect(() => {
+    if (!courseKey) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') onCloseRef.current();
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [courseKey]);
+
+  // Fetch full syllabus ONLY when the selected course identity changes
+  useEffect(() => {
+    if (!courseKey) {
       setDetail(null);
+      setLoading(false);
       setError(null);
       return;
     }
 
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') onClose();
-    };
-    window.addEventListener('keydown', onKeyDown);
-
-    if (course.outlineType !== 'data') {
+    if (courseOutlineType !== 'data') {
       setDetail(null);
       setLoading(false);
       setError(null);
-      return () => window.removeEventListener('keydown', onKeyDown);
+      return;
     }
 
     let cancelled = false;
+    setDetail(null);
     setLoading(true);
     setError(null);
     fetch(
-      `/api/syllabus/${encodeURIComponent(course.acy)}/${encodeURIComponent(course.sem)}/${encodeURIComponent(course.cosId)}`
+      `/api/syllabus/${encodeURIComponent(courseAcy)}/${encodeURIComponent(courseSem)}/${encodeURIComponent(courseCosId)}`
     )
       .then(async (res) => {
         if (!res.ok) {
@@ -74,7 +97,7 @@ export function CourseDetailDrawer({
       .then((data) => {
         if (cancelled) return;
         setDetail(data);
-        onDetailLoaded(course.key, data);
+        onDetailLoadedRef.current(courseKey, data);
       })
       .catch((err) => {
         if (cancelled) return;
@@ -86,9 +109,8 @@ export function CourseDetailDrawer({
 
     return () => {
       cancelled = true;
-      window.removeEventListener('keydown', onKeyDown);
     };
-  }, [course, onClose, onDetailLoaded]);
+  }, [courseKey, courseAcy, courseSem, courseCosId, courseOutlineType]);
 
   if (!course) return null;
 
