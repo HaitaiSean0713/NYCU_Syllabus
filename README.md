@@ -1,5 +1,9 @@
 # NYCU 課程篩選器
 
+**[立即使用 NYCU 課程篩選器（免費、免登入）](https://nycu-syllabus.onrender.com/)**
+
+正式網址：https://nycu-syllabus.onrender.com/
+
 React + Express 網站。後端負責代理 NYCU 官方課程資料，因此不能只把 Vite 的靜態檔案放到 GitHub Pages。
 
 ## 本機
